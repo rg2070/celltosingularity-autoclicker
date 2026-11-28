@@ -67,6 +67,13 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var claiming = false
+    private var claimStage = 0
+    private var claimAt = 0L
+    private var popupFrames = 0
+    private var claims = 0
+    private var gamePackage: String? = null
+    private var foregroundPackage: String? = null
     private var learning = false
     private var confirmed = false
     private var previousMask = BooleanArray(0)
@@ -101,7 +108,12 @@ class FarmerAccessibilityService : AccessibilityService() {
         showOverlay()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) { }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            if (pkg != null && pkg != packageName) foregroundPackage = pkg
+        }
+    }
     override fun onInterrupt() { pauseAutomation() }
 
     fun showOverlay() {
@@ -144,14 +156,23 @@ class FarmerAccessibilityService : AccessibilityService() {
         fun learnButton(label: String, action: () -> Unit) {
             learnRow.addView(Button(this).apply { text = label; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        learnButton("AUTO LEARN") {
+        fun beginLearning(collect: Boolean) {
             if (running) pauseAutomation()
+            claiming = collect
+            claimStage = 0; popupFrames = 0; claims = 0
+            gamePackage = rootInActiveWindow?.packageName?.toString() ?: foregroundPackage
+            if (collect && (gamePackage == null || !gamePackage!!.contains("cell", ignoreCase=true))) {
+                status?.text = "Open Cell to Singularity first (game package not verified)"
+                return
+            }
             learning = true; confirmed = false; frames = 0; misses = 0; autoCount = 0; previousSpawn = -1L; acquiredAt = 0L; streak = 0; vx = 0f; vy = 0f
             previousMask = BooleanArray(0); background = IntArray(0)
             trackX = -1f; trackY = -1f
             File(filesDir, "star-learning.csv").writeText("event,elapsed_ms,x_norm,y_norm,detail\n")
             startCalibration(false, true)
         }
+        learnButton("AUTO LEARN") { beginLearning(false) }
+        learnButton("CLAIM TEST") { beginLearning(true) }
         learnButton("STAR VISIBLE") {
             if (running && learning) {
                 confirmed = true
@@ -211,6 +232,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if (running) Diagnostics.log(this, "Paused")
         running = false
         learning = false
+        claiming = false
         detectorLoop?.let { handler.removeCallbacks(it) }
         tapLoop?.let { handler.removeCallbacks(it) }
         refreshStatus()
@@ -267,6 +289,13 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun learnFrame(bitmap: Bitmap) {
+        if (claiming) {
+            if (rootInActiveWindow?.packageName?.toString() != gamePackage) {
+                starLog("claim_abort",-1f,-1f,"game not active")
+                pauseAutomation(); return
+            }
+            if (claimStage != 0) { handleClaimFrame(bitmap); return }
+        }
         val cols = 90
         val rows = 160
         val n = cols * rows
@@ -330,6 +359,11 @@ class FarmerAccessibilityService : AccessibilityService() {
                         autoCount++
                         starLog("auto_visible",trackX,trackY,"first_ms=$acquiredAt interval_ms=${if(previousSpawn<0) -1 else acquiredAt-previousSpawn}")
                         previousSpawn = acquiredAt
+                        if (claiming) {
+                            claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                            claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
+                            return
+                        }
                     } else {
                         trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f
                     }
@@ -342,6 +376,60 @@ class FarmerAccessibilityService : AccessibilityService() {
                     if (streak>=6) starLog("auto_lost",trackX,trackY,"last_seen_ms=${elapsed-misses*350L}")
                     trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f; misses=0
                 }
+            }
+        }
+        refreshStatus()
+    }
+
+    private fun claimTap(bitmap: Bitmap, x: Float, y: Float, event: String) {
+        val px=x*bitmap.width; val py=y*bitmap.height
+        val pos=IntArray(2); panel?.getLocationOnScreen(pos)
+        if (panel != null && px>=pos[0] && px<pos[0]+panel!!.width && py>=pos[1] && py<pos[1]+panel!!.height) {
+            starLog("claim_abort",x,y,"overlay blocks target"); pauseAutomation(); return
+        }
+        if (!running || !claiming || rootInActiveWindow?.packageName?.toString()!=gamePackage) { pauseAutomation(); return }
+        val path=android.graphics.Path().apply { moveTo(px,py) }
+        val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
+            android.accessibilityservice.GestureDescription.StrokeDescription(path,0,45)).build()
+        starLog(event,x,y,"requested")
+        if (!dispatchGesture(gesture,object: GestureResultCallback() {
+            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) { starLog("gesture_completed",x,y,event) }
+            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { starLog("gesture_cancelled",x,y,event); pauseAutomation() }
+        },handler)) { starLog("claim_abort",x,y,"gesture rejected"); pauseAutomation() }
+    }
+
+    private fun handleClaimFrame(bitmap: Bitmap) {
+        // Match wide button color and dark modal header at positions from supplied screenshots.
+        fun sample(x: Float,y: Float): Int = bitmap.getPixel((x*bitmap.width).toInt(),(y*bitmap.height).toInt())
+        fun buttonMatch(y: Float, purple: Boolean): Boolean {
+            var matches=0
+            for (i in 0..10) {
+                val c=sample(.18f+i*.064f,y)
+                val r=Color.red(c); val g=Color.green(c); val b=Color.blue(c)
+                if (if(purple) r in 85..155 && g in 50..125 && b in 115..200 && b>r+15 && r>g+12
+                    else r in 25..100 && g in 80..165 && b in 110..195 && b>g+10 && g>r+25) matches++
+            }
+            return matches>=8
+        }
+        fun darkHeader(y: Float): Boolean = listOf(.16f,.24f,.76f,.84f).all {
+            val c=sample(it,y); Color.red(c)<55 && Color.green(c)<55 && Color.blue(c)<55
+        }
+        val boost=buttonMatch(.573f,true) && darkHeader(.34f)
+        val ok=buttonMatch(.535f,false) && darkHeader(.45f)
+        val now=System.currentTimeMillis()
+        if(now-claimAt>8000L) {
+            starLog("claim_timeout",-1f,-1f,"stage=$claimStage"); pauseAutomation(); return
+        }
+        val matched=when(claimStage) { 1 -> boost; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
+        popupFrames=if(matched) popupFrames+1 else 0
+        if(popupFrames<2) return
+        popupFrames=0; claimAt=now
+        when(claimStage) {
+            1 -> { claimStage=2; claimTap(bitmap,.50f,.573f,"boost_tap") }
+            2 -> { claimStage=3; claimTap(bitmap,.50f,.535f,"reward_ok_tap") }
+            3 -> {
+                claims++; starLog("claim_sequence_finished",-1f,-1f,"dialogs no longer matched count=$claims")
+                claimStage=0; trackX=-1f; trackY=-1f; streak=0; misses=0; vx=0f; vy=0f
             }
         }
         refreshStatus()
@@ -406,7 +494,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\nTaps disabled"; return }
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
