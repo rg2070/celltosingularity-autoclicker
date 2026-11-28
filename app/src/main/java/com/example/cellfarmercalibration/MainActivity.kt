@@ -44,8 +44,17 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(28, 36, 28, 36)
         }
+        layout.addView(Button(this).apply {
+            text = "Copy star calibration"
+            setOnClickListener {
+                val data = try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." }
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Star calibration", data))
+                android.widget.Toast.makeText(this@MainActivity, "Calibration copied", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Calibration build\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
+            text = "Cell Farmer — Star Learning v2\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
@@ -74,7 +83,7 @@ class MainActivity : Activity() {
             text = "Copy diagnostics"
             setOnClickListener {
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer diagnostics", Diagnostics.read(this@MainActivity)))
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer diagnostics", Diagnostics.read(this@MainActivity) + "\n--- STAR CALIBRATION ---\n" + (try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." })))
                 android.widget.Toast.makeText(this@MainActivity, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
             }
         })
@@ -84,15 +93,6 @@ class MainActivity : Activity() {
                 val view = TextView(this@MainActivity).apply { text = Diagnostics.read(this@MainActivity); setTextIsSelectable(true) }
                 val scroll = android.widget.ScrollView(this@MainActivity).apply { addView(view) }
                 android.app.AlertDialog.Builder(this@MainActivity).setTitle("Diagnostics").setView(scroll).setPositiveButton("Close", null).show()
-            }
-        })
-        layout.addView(Button(this).apply {
-            text = "Copy star calibration"
-            setOnClickListener {
-                val data = try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." }
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Star calibration", data))
-                android.widget.Toast.makeText(this@MainActivity, "Calibration copied", android.widget.Toast.LENGTH_SHORT).show()
             }
         })
         setContentView(android.widget.ScrollView(this).apply { addView(layout) })
