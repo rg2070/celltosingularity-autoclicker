@@ -67,6 +67,14 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var learning = false
+    private var confirmed = false
+    private var previousMask = BooleanArray(0)
+    private var background = IntArray(0)
+    private var frames = 0
+    private var trackX = -1f
+    private var trackY = -1f
+    private var misses = 0
     private var running = false
     private var minimized = false
     private var mode = "E"
@@ -126,6 +134,32 @@ class FarmerAccessibilityService : AccessibilityService() {
         button("MINIMISE") { minimizeOverlay() }
         button("CLOSE") { pauseAutomation(); disableSelf() }
         root.addView(row)
+        val learnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun learnButton(label: String, action: () -> Unit) {
+            learnRow.addView(Button(this).apply { text = label; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        learnButton("LEARN STAR") {
+            if (running) pauseAutomation()
+            learning = true; confirmed = false; frames = 0; misses = 0
+            previousMask = BooleanArray(0); background = IntArray(0)
+            trackX = -1f; trackY = -1f
+            File(filesDir, "star-learning.csv").writeText("event,elapsed_ms,x_norm,y_norm,detail\n")
+            startCalibration(false, true)
+        }
+        learnButton("STAR VISIBLE") {
+            if (running && learning) {
+                confirmed = true
+                starLog("manual_visible", -1f, -1f, "user confirmed presence")
+                refreshStatus()
+            }
+        }
+        learnButton("STAR GONE") {
+            if (running && learning) {
+                starLog("manual_gone", -1f, -1f, "user confirmed disappearance")
+                pauseAutomation()
+            }
+        }
+        root.addView(learnRow)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -170,6 +204,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun pauseAutomation() {
         if (running) Diagnostics.log(this, "Paused")
         running = false
+        learning = false
         detectorLoop?.let { handler.removeCallbacks(it) }
         tapLoop?.let { handler.removeCallbacks(it) }
         refreshStatus()
@@ -191,7 +226,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                                         try {
                                             val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
                                             try {
-                                                if (bitmap != null) detectCandidate(bitmap)
+                                                if (bitmap != null) { if (learning) learnFrame(bitmap) else detectCandidate(bitmap) }
                                             } finally { bitmap?.recycle() }
                                         } finally { hardwareBitmap?.recycle() }
                                     }
@@ -219,6 +254,64 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
         }
         handler.post(detectorLoop!!)
+    }
+
+    private fun starLog(event: String, x: Float, y: Float, detail: String) {
+        File(filesDir, "star-learning.csv").appendText("$event,${System.currentTimeMillis()-observationStart},$x,$y,$detail\n")
+    }
+
+    private fun learnFrame(bitmap: Bitmap) {
+        val cols = 90
+        val rows = 160
+        val n = cols * rows
+        val elapsed = System.currentTimeMillis() - observationStart
+        if (background.size != n) { background = IntArray(n); previousMask = BooleanArray(n) }
+        val mask = BooleanArray(n)
+        val pos = IntArray(2)
+        panel?.getLocationOnScreen(pos)
+        for (y in 0 until rows) for (x in 0 until cols) {
+            val px = (x + 0.5f) * bitmap.width / cols
+            val py = (y + 0.5f) * bitmap.height / rows
+            if (py < bitmap.height * .08f || py > bitmap.height * .92f) continue
+            if (panel != null && px >= pos[0] && px < pos[0]+panel!!.width && py >= pos[1] && py < pos[1]+panel!!.height) continue
+            val c = bitmap.getPixel(px.toInt(), py.toInt())
+            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
+            val i = y * cols + x
+            mask[i] = b > 145 && g > 125 && r > 100 && b > r * 1.03f
+            if (elapsed < 18000 && mask[i]) background[i]++
+        }
+        if (elapsed < 18000) { frames++; previousMask = mask; refreshStatus(); return }
+        val seen = BooleanArray(n)
+        val queue = IntArray(n)
+        val candidates = mutableListOf<Triple<Float,Float,Int>>()
+        for (i in 0 until n) {
+            if (seen[i] || !mask[i] || background[i] > max(1, frames/8)) continue
+            var head = 0; var tail = 1; queue[0] = i; seen[i] = true
+            var sx = 0; var sy = 0; var changed = 0
+            while (head < tail) {
+                val k = queue[head++]; val x = k % cols; val y = k / cols
+                sx += x; sy += y
+                if (!previousMask[k]) changed++
+                for (dy in -1..1) for (dx in -1..1) {
+                    val nx=x+dx; val ny=y+dy
+                    if (nx !in 0 until cols || ny !in 0 until rows) continue
+                    val j=ny*cols+nx
+                    if (!seen[j] && mask[j] && background[j] <= max(1,frames/8)) { seen[j]=true; queue[tail++]=j }
+                }
+            }
+            if (tail in 2..180 && changed > 0) candidates.add(Triple((sx.toFloat()/tail+.5f)/cols,(sy.toFloat()/tail+.5f)/rows,tail))
+        }
+        previousMask = mask
+        val ranked = candidates.sortedByDescending { it.third }.take(8)
+        for (a in ranked) starLog("candidate",a.first,a.second,"cells=${a.third}")
+        if (confirmed) {
+            val best = if (trackX < 0) ranked.firstOrNull() else ranked.minByOrNull { (it.first-trackX)*(it.first-trackX)+(it.second-trackY)*(it.second-trackY) }
+            if (best != null && (trackX < 0 || (best.first-trackX)*(best.first-trackX)+(best.second-trackY)*(best.second-trackY)<.04f)) {
+                trackX=best.first; trackY=best.second; misses=0
+                starLog("provisional_track",trackX,trackY,"cells=${best.third}")
+            } else { misses++; starLog("track_missing",-1f,-1f,"frames=$misses") }
+        }
+        refreshStatus()
     }
 
     // Heuristic seed detector: bright blue-white pixels in the lower-right orbit corridor.
@@ -280,6 +373,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (confirmed) "Confirmed presence; provisional tracking" else "Waiting for manual confirmation"}\nTaps disabled"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
