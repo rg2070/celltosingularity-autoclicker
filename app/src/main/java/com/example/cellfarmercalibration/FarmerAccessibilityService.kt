@@ -42,6 +42,8 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Diagnostics.install(this)
+        Diagnostics.log(this, "Accessibility service connected")
         instance = this
         showOverlay()
     }
@@ -67,7 +69,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             row.addView(Button(this).apply { text = label; setOnClickListener { action() } },
                 LinearLayout.LayoutParams(0, -2, 1f))
         }
-        button("START / PAUSE") { if (running) pauseAutomation() else startCalibration() }
+        button("TAPS") { if (running) pauseAutomation() else startCalibration(true, false) }
+        button("SCAN") { if (running) pauseAutomation() else startCalibration(false, true) }
         button("E / I: $mode") {
             // Idea-mode tapping remains disabled until a safe, non-generator click zone is calibrated.
             mode = if (mode == "E") "I" else "E"
@@ -83,8 +86,9 @@ class FarmerAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             android.graphics.PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; x = 12; y = 110 }
-        panel = root
         windowManager?.addView(root, lp)
+        panel = root
+        Diagnostics.log(this, "Overlay attached")
     }
 
     private fun minimizeOverlay() {
@@ -104,17 +108,19 @@ class FarmerAccessibilityService : AccessibilityService() {
         windowManager?.addView(bubble, lp)
     }
 
-    private fun startCalibration() {
+    private fun startCalibration(taps: Boolean, scan: Boolean) {
+        Diagnostics.log(this, "Start: taps=$taps scan=$scan mode=$mode")
         running = true
         observationStart = System.currentTimeMillis()
         appendCsv("event,time_ms,x_norm,y_norm,detail")
         refreshStatus()
-        scheduleObserver()
+        if (scan) scheduleObserver()
         // Entropy-only tap calibration. Deliberately no star popup, Boost, Skip, or OK taps.
-        if (mode == "E") scheduleTaps()
+        if (taps && mode == "E") scheduleTaps()
     }
 
     private fun pauseAutomation() {
+        if (running) Diagnostics.log(this, "Paused")
         running = false
         detectorLoop?.let { handler.removeCallbacks(it) }
         tapLoop?.let { handler.removeCallbacks(it) }
@@ -141,12 +147,15 @@ class FarmerAccessibilityService : AccessibilityService() {
                                         } finally { hardwareBitmap?.recycle() }
                                     }
                                 } catch (e: Exception) {
+                                    Diagnostics.log(this@FarmerAccessibilityService, android.util.Log.getStackTraceString(e))
                                     appendCsv("capture_error,${System.currentTimeMillis()},,,${e.javaClass.simpleName}")
                                     pauseAutomation()
                                     status?.text = "Capture failed: ${e.javaClass.simpleName}"
                                 } finally { hw.close() }
                             }
                             override fun onFailure(errorCode: Int) {
+                                Diagnostics.log(this@FarmerAccessibilityService, "Screenshot failure code=$errorCode")
+                                pauseAutomation()
                                 appendCsv("capture_error,${System.currentTimeMillis()},,,code=$errorCode")
                             }
                         })
@@ -203,7 +212,12 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val path = android.graphics.Path().apply { moveTo(resources.displayMetrics.widthPixels * 0.50f, resources.displayMetrics.heightPixels * 0.56f) }
                 val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 1)
                 val gesture = android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build()
-                dispatchGesture(gesture, null, null)
+                val accepted = dispatchGesture(gesture, null, null)
+                if (!accepted) {
+                    Diagnostics.log(this@FarmerAccessibilityService, "Gesture rejected")
+                    pauseAutomation()
+                    return
+                }
                 handler.postDelayed(this, clickIntervalMs)
             }
         }
@@ -222,6 +236,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        Diagnostics.log(this, "Service destroyed")
         pauseAutomation()
         panel?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
         panel = null
