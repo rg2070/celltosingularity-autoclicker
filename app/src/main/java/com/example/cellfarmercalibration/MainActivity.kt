@@ -54,7 +54,7 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Star Learning v5\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
+            text = "Cell Farmer — Star Learning v5.1\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
