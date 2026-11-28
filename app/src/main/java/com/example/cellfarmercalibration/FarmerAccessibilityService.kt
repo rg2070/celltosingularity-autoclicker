@@ -28,6 +28,45 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var panel: View? = null
     private var status: TextView? = null
+    private var overlayX = 12
+    private var overlayY = 110
+
+    private fun attachDrag(handle: View, target: View, clickOnRelease: Boolean = false) {
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        handle.setOnTouchListener { v, event ->
+            val lp = target.layoutParams as? WindowManager.LayoutParams ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX; downY = event.rawY
+                    startX = lp.x; startY = lp.y; moved = false
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX; val dy = event.rawY - downY
+                    if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > android.view.ViewConfiguration.get(this).scaledTouchSlop) moved = true
+                    if (moved) {
+                        val dm = resources.displayMetrics
+                        lp.x = (startX + dx.toInt()).coerceIn(0, max(0, dm.widthPixels - target.width))
+                        lp.y = (startY + dy.toInt()).coerceIn(0, max(0, dm.heightPixels - target.height))
+                        overlayX = lp.x; overlayY = lp.y
+                        windowManager?.updateViewLayout(target, lp)
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    if (!moved && clickOnRelease) v.performClick()
+                    true
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
+    }
+
     private var running = false
     private var minimized = false
     private var mode = "E"
@@ -63,6 +102,14 @@ class FarmerAccessibilityService : AccessibilityService() {
             text = "CELL FARMER  •  CALIBRATION\nPAUSED — observer ready\nStar timing: learning | detections: 0"
             setTextColor(Color.WHITE); textSize = 13f
         }
+        val dragHandle = TextView(this).apply {
+            text = "⠿  DRAG OVERLAY"
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(8, 12, 8, 12)
+        }
+        root.addView(dragHandle)
+        attachDrag(dragHandle, root)
         root.addView(status)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun button(label: String, action: () -> Unit) {
@@ -85,7 +132,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             android.graphics.PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = 12; y = 110 }
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = overlayX; y = overlayY }
         windowManager?.addView(root, lp)
         panel = root
         Diagnostics.log(this, "Overlay attached")
@@ -104,8 +151,9 @@ class FarmerAccessibilityService : AccessibilityService() {
         val lp = WindowManager.LayoutParams(
             110, 110, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = 8; y = 100 }
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = overlayX; y = overlayY }
         windowManager?.addView(bubble, lp)
+        attachDrag(bubble, bubble, true)
     }
 
     private fun startCalibration(taps: Boolean, scan: Boolean) {
