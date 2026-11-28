@@ -54,7 +54,7 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Star Learning v2\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
+            text = "Cell Farmer — Star Learning v3\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
@@ -95,6 +95,15 @@ class MainActivity : Activity() {
                 android.app.AlertDialog.Builder(this@MainActivity).setTitle("Diagnostics").setView(scroll).setPositiveButton("Close", null).show()
             }
         })
-        setContentView(android.widget.ScrollView(this).apply { addView(layout) })
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(layout)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                view.setPadding(bars.left, bars.top + 16, bars.right, bars.bottom + 16)
+                insets
+            }
+        }
+        setContentView(scroll)
+        scroll.requestApplyInsets()
     }
 }
