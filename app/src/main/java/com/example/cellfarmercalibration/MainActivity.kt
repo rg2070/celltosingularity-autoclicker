@@ -86,6 +86,15 @@ class MainActivity : Activity() {
                 android.app.AlertDialog.Builder(this@MainActivity).setTitle("Diagnostics").setView(scroll).setPositiveButton("Close", null).show()
             }
         })
+        layout.addView(Button(this).apply {
+            text = "Copy star calibration"
+            setOnClickListener {
+                val data = try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." }
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Star calibration", data))
+                android.widget.Toast.makeText(this@MainActivity, "Calibration copied", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        })
         setContentView(android.widget.ScrollView(this).apply { addView(layout) })
     }
 }
