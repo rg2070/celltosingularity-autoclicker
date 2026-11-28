@@ -75,6 +75,9 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var trackX = -1f
     private var trackY = -1f
     private var misses = 0
+    private var autoCount = 0
+    private var acquiredAt = 0L
+    private var previousSpawn = -1L
     private var streak = 0
     private var vx = 0f
     private var vy = 0f
@@ -141,9 +144,9 @@ class FarmerAccessibilityService : AccessibilityService() {
         fun learnButton(label: String, action: () -> Unit) {
             learnRow.addView(Button(this).apply { text = label; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        learnButton("LEARN STAR") {
+        learnButton("AUTO LEARN") {
             if (running) pauseAutomation()
-            learning = true; confirmed = false; frames = 0; misses = 0; streak = 0; vx = 0f; vy = 0f
+            learning = true; confirmed = false; frames = 0; misses = 0; autoCount = 0; previousSpawn = -1L; acquiredAt = 0L; streak = 0; vx = 0f; vy = 0f
             previousMask = BooleanArray(0); background = IntArray(0)
             trackX = -1f; trackY = -1f
             File(filesDir, "star-learning.csv").writeText("event,elapsed_ms,x_norm,y_norm,detail\n")
@@ -159,7 +162,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         learnButton("STAR GONE") {
             if (running && learning) {
                 starLog("manual_gone", -1f, -1f, "user confirmed disappearance")
-                pauseAutomation()
+                refreshStatus()
             }
         }
         root.addView(learnRow)
@@ -305,9 +308,9 @@ class FarmerAccessibilityService : AccessibilityService() {
             if (tail in 2..500 && changed > 0) candidates.add(Triple((sx.toFloat()/tail+.5f)/cols,(sy.toFloat()/tail+.5f)/rows,tail))
         }
         previousMask = mask
-        if (confirmed) {
+        run {
             val best = if (trackX < 0) {
-                candidates.filter { it.first in .65f.. .95f && it.second in .64f.. .88f }
+                candidates.filter { it.first in .70f.. .84f && it.second in .69f.. .85f }
                     .minByOrNull { kotlin.math.abs(it.first-.78f)+kotlin.math.abs(it.second-.74f) }
             } else {
                 val px = trackX + vx * (misses+1)
@@ -320,12 +323,25 @@ class FarmerAccessibilityService : AccessibilityService() {
                     vx = .5f*vx + .5f*(best.first-trackX)/(misses+1)
                     vy = .5f*vy + .5f*(best.second-trackY)/(misses+1)
                 }
+                if (streak == 0) acquiredAt = elapsed
                 trackX=best.first; trackY=best.second; misses=0; streak++
-                starLog(if (streak>=4) "consistent_track" else "acquiring",trackX,trackY,"cells=${best.third}")
+                if (streak == 6) {
+                    if (vy < -.002f && vx > -.003f) {
+                        autoCount++
+                        starLog("auto_visible",trackX,trackY,"first_ms=$acquiredAt interval_ms=${if(previousSpawn<0) -1 else acquiredAt-previousSpawn}")
+                        previousSpawn = acquiredAt
+                    } else {
+                        trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f
+                    }
+                }
+                if (streak >= 6) starLog("consistent_track",trackX,trackY,"cells=${best.third}")
             } else {
                 misses++
-                if (misses == 1 || misses == 4 || misses == 8) starLog("track_missing",trackX,trackY,"frames=$misses")
-                if (misses >= 8) { trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f }
+                if (streak >= 6 && (misses == 1 || misses == 4)) starLog("track_missing",trackX,trackY,"frames=$misses")
+                if (misses >= (if(streak>=6) 10 else 2)) {
+                    if (streak>=6) starLog("auto_lost",trackX,trackY,"last_seen_ms=${elapsed-misses*350L}")
+                    trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f; misses=0
+                }
             }
         }
         refreshStatus()
@@ -390,7 +406,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (confirmed) "Confirmed presence; tracking ($streak matches)" else "Waiting for manual confirmation"}\nTaps disabled"; return }
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\nTaps disabled"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
