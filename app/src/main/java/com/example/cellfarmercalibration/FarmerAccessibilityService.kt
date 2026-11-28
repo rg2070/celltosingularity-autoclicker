@@ -1,0 +1,222 @@
+package com.example.cellfarmercalibration
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.hardware.HardwareBuffer
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.View
+import android.view.accessibility.AccessibilityEvent
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.File
+import java.io.FileWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+
+class FarmerAccessibilityService : AccessibilityService() {
+    companion object { var instance: FarmerAccessibilityService? = null }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
+    private var panel: View? = null
+    private var status: TextView? = null
+    private var running = false
+    private var minimized = false
+    private var mode = "E"
+    private var lastDetection = 0L
+    private var lastX = -1f
+    private var lastY = -1f
+    private var observationStart = 0L
+    private var spawnCount = 0
+    private var clickIntervalMs = 50L
+    private var detectorLoop: Runnable? = null
+    private var tapLoop: Runnable? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        showOverlay()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) { }
+    override fun onInterrupt() { pauseAutomation() }
+
+    fun showOverlay() {
+        if (panel != null) return
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 14, 18, 14)
+            setBackgroundColor(0xE91A1D24.toInt())
+        }
+        status = TextView(this).apply {
+            text = "CELL FARMER  •  CALIBRATION\nPAUSED — observer ready\nStar timing: learning | detections: 0"
+            setTextColor(Color.WHITE); textSize = 13f
+        }
+        root.addView(status)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun button(label: String, action: () -> Unit) {
+            row.addView(Button(this).apply { text = label; setOnClickListener { action() } },
+                LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        button("START / PAUSE") { if (running) pauseAutomation() else startCalibration() }
+        button("E / I: $mode") {
+            // Idea-mode tapping remains disabled until a safe, non-generator click zone is calibrated.
+            mode = if (mode == "E") "I" else "E"
+            refreshStatus()
+        }
+        button("MINIMISE") { minimizeOverlay() }
+        button("CLOSE") { stopSelf() }
+        root.addView(row)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 12; y = 110 }
+        panel = root
+        windowManager?.addView(root, lp)
+    }
+
+    private fun minimizeOverlay() {
+        pauseAutomation()
+        panel?.let { windowManager?.removeView(it) }
+        panel = null
+        minimized = true
+        val bubble = Button(this).apply {
+            text = "CF"
+            setOnClickListener { minimized = false; showOverlay() }
+        }
+        panel = bubble
+        val lp = WindowManager.LayoutParams(
+            110, 110, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 8; y = 100 }
+        windowManager?.addView(bubble, lp)
+    }
+
+    private fun startCalibration() {
+        running = true
+        observationStart = System.currentTimeMillis()
+        appendCsv("event,time_ms,x_norm,y_norm,detail")
+        refreshStatus()
+        scheduleObserver()
+        // Entropy-only tap calibration. Deliberately no star popup, Boost, Skip, or OK taps.
+        if (mode == "E") scheduleTaps()
+    }
+
+    private fun pauseAutomation() {
+        running = false
+        detectorLoop?.let { handler.removeCallbacks(it) }
+        tapLoop?.let { handler.removeCallbacks(it) }
+        refreshStatus()
+    }
+
+    private fun scheduleObserver() {
+        detectorLoop = object : Runnable {
+            override fun run() {
+                if (!running) return
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(result: ScreenshotResult) {
+                                val hw: HardwareBuffer = result.hardwareBuffer
+                                val bitmap = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                                if (bitmap != null) {
+                                    detectCandidate(bitmap)
+                                    bitmap.recycle()
+                                }
+                                hw.close()
+                            }
+                            override fun onFailure(errorCode: Int) {
+                                appendCsv("capture_error,${System.currentTimeMillis()},,,code=$errorCode")
+                            }
+                        })
+                }
+                handler.postDelayed(this, 250L)
+            }
+        }
+        handler.post(detectorLoop!!)
+    }
+
+    // Heuristic seed detector: bright blue-white pixels in the lower-right orbit corridor.
+    // It is intentionally observation-only and requires real-device validation.
+    private fun detectCandidate(bitmap: Bitmap) {
+        val w = bitmap.width; val h = bitmap.height
+        val x0 = (w * 0.55f).toInt(); val x1 = (w * 0.94f).toInt()
+        val y0 = (h * 0.62f).toInt(); val y1 = (h * 0.88f).toInt()
+        var count = 0; var sx = 0L; var sy = 0L
+        val step = max(2, minOf(w, h) / 360)
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val c = bitmap.getPixel(x, y)
+                val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
+                if (b > 145 && g > 125 && r > 105 && b >= r * 1.05 && g >= r * 0.92) {
+                    count++; sx += x; sy += y
+                }
+                x += step
+            }
+            y += step
+        }
+        val now = System.currentTimeMillis()
+        if (count >= 5) {
+            val cx = sx.toFloat() / count / w
+            val cy = sy.toFloat() / count / h
+            if (now - lastDetection > 1200L) {
+                spawnCount++
+                appendCsv("candidate_start,$now,$cx,$cy,pixels=$count")
+            } else {
+                appendCsv("track,$now,$cx,$cy,pixels=$count")
+            }
+            lastDetection = now; lastX = cx; lastY = cy
+        } else if (lastDetection > 0 && now - lastDetection > 1000L) {
+            appendCsv("candidate_lost,$now,$lastX,$lastY,possible_offscreen")
+            lastDetection = 0L
+        }
+        refreshStatus()
+    }
+
+    private fun scheduleTaps() {
+        tapLoop = object : Runnable {
+            override fun run() {
+                if (!running || mode != "E") return
+                val path = android.graphics.Path().apply { moveTo(resources.displayMetrics.widthPixels * 0.50f, resources.displayMetrics.heightPixels * 0.56f) }
+                val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 1)
+                val gesture = android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build()
+                dispatchGesture(gesture, null, null)
+                handler.postDelayed(this, clickIntervalMs)
+            }
+        }
+        handler.post(tapLoop!!)
+    }
+
+    private fun refreshStatus() {
+        status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
+    }
+
+    private fun appendCsv(line: String) {
+        try {
+            val f = File(filesDir, "cellfarmer-calibration.csv")
+            FileWriter(f, true).use { it.append(line).append('\n') }
+        } catch (_: Exception) { }
+    }
+
+    override fun onDestroy() {
+        pauseAutomation()
+        panel?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
+        panel = null
+        instance = null
+        super.onDestroy()
+    }
+}

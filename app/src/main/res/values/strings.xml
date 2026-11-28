@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Cell Farmer Calibration</string>
+    <string name="accessibility_description">Observes the game screen for calibration and can send farming taps when enabled.</string>
+</resources>
