@@ -97,6 +97,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var observationStart = 0L
     private var spawnCount = 0
     private var clickIntervalMs = 50L
+    private var captureGeneration = 0
     private var detectorLoop: Runnable? = null
     private var tapLoop: Runnable? = null
 
@@ -160,7 +161,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             if (running) pauseAutomation()
             claiming = collect
             claimStage = 0; popupFrames = 0; claims = 0
-            gamePackage = listOfNotNull(rootInActiveWindow?.packageName?.toString(), foregroundPackage).firstOrNull { it == "com.computerlunch.evolution" || it.contains("cell", ignoreCase=true) }
+            gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" || it.startsWith("com.computerlunch.") }
+            Diagnostics.log(this, "v5.1 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -232,6 +234,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun pauseAutomation() {
         if (running) Diagnostics.log(this, "Paused")
         running = false
+        captureGeneration++
         learning = false
         claiming = false
         detectorLoop?.let { handler.removeCallbacks(it) }
@@ -240,9 +243,10 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun scheduleObserver() {
+        val generation = ++captureGeneration
         detectorLoop = object : Runnable {
             override fun run() {
-                if (!running) return
+                if (!running || generation != captureGeneration) return
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     try {
                     takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
@@ -250,7 +254,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                             override fun onSuccess(result: ScreenshotResult) {
                                 val hw: HardwareBuffer = result.hardwareBuffer
                                 try {
-                                    if (running) {
+                                    if (running && generation == captureGeneration) {
                                         val hardwareBitmap = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
                                         try {
                                             val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
@@ -267,6 +271,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                                 } finally { hw.close() }
                             }
                             override fun onFailure(errorCode: Int) {
+                                if (generation != captureGeneration || !running) return
+                                if (errorCode == 3) { Diagnostics.log(this@FarmerAccessibilityService, "Screenshot throttled; retry next frame"); return }
                                 Diagnostics.log(this@FarmerAccessibilityService, "Screenshot failure code=$errorCode")
                                 pauseAutomation()
                                 appendCsv("capture_error,${System.currentTimeMillis()},,,code=$errorCode")
@@ -282,7 +288,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if (running) handler.postDelayed(this, 350L)
             }
         }
-        handler.post(detectorLoop!!)
+        handler.postDelayed(detectorLoop!!, 500L)
     }
 
     private fun starLog(event: String, x: Float, y: Float, detail: String) {
@@ -382,11 +388,13 @@ class FarmerAccessibilityService : AccessibilityService() {
         refreshStatus()
     }
 
-    private fun gameIsActive(): Boolean {
-        val active = rootInActiveWindow?.packageName?.toString()
-        return gamePackage != null && (active == gamePackage ||
-            ((active == null || active == packageName) && foregroundPackage == gamePackage))
+    private fun activeAppPackage(): String? {
+        return windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }.firstOrNull()?.root?.packageName?.toString()
+            ?: rootInActiveWindow?.packageName?.toString()
     }
+
+    private fun gameIsActive(): Boolean = gamePackage != null && activeAppPackage() == gamePackage
 
     private fun claimTap(bitmap: Bitmap, x: Float, y: Float, event: String) {
         val px=x*bitmap.width; val py=y*bitmap.height
