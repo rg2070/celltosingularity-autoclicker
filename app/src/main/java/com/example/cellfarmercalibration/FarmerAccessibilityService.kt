@@ -160,9 +160,10 @@ class FarmerAccessibilityService : AccessibilityService() {
             if (running) pauseAutomation()
             claiming = collect
             claimStage = 0; popupFrames = 0; claims = 0
-            gamePackage = rootInActiveWindow?.packageName?.toString() ?: foregroundPackage
-            if (collect && (gamePackage == null || !gamePackage!!.contains("cell", ignoreCase=true))) {
-                status?.text = "Open Cell to Singularity first (game package not verified)"
+            gamePackage = listOfNotNull(rootInActiveWindow?.packageName?.toString(), foregroundPackage).firstOrNull { it == "com.computerlunch.evolution" || it.contains("cell", ignoreCase=true) }
+            if (collect && gamePackage == null) {
+                status?.text = "Open Cells first (game package not verified)"
+                Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
                 return
             }
             learning = true; confirmed = false; frames = 0; misses = 0; autoCount = 0; previousSpawn = -1L; acquiredAt = 0L; streak = 0; vx = 0f; vy = 0f
@@ -290,7 +291,7 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun learnFrame(bitmap: Bitmap) {
         if (claiming) {
-            if (rootInActiveWindow?.packageName?.toString() != gamePackage) {
+            if (!gameIsActive()) {
                 starLog("claim_abort",-1f,-1f,"game not active")
                 pauseAutomation(); return
             }
@@ -381,13 +382,19 @@ class FarmerAccessibilityService : AccessibilityService() {
         refreshStatus()
     }
 
+    private fun gameIsActive(): Boolean {
+        val active = rootInActiveWindow?.packageName?.toString()
+        return gamePackage != null && (active == gamePackage ||
+            ((active == null || active == packageName) && foregroundPackage == gamePackage))
+    }
+
     private fun claimTap(bitmap: Bitmap, x: Float, y: Float, event: String) {
         val px=x*bitmap.width; val py=y*bitmap.height
         val pos=IntArray(2); panel?.getLocationOnScreen(pos)
         if (panel != null && px>=pos[0] && px<pos[0]+panel!!.width && py>=pos[1] && py<pos[1]+panel!!.height) {
             starLog("claim_abort",x,y,"overlay blocks target"); pauseAutomation(); return
         }
-        if (!running || !claiming || rootInActiveWindow?.packageName?.toString()!=gamePackage) { pauseAutomation(); return }
+        if (!running || !claiming || !gameIsActive()) { pauseAutomation(); return }
         val path=android.graphics.Path().apply { moveTo(px,py) }
         val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
             android.accessibilityservice.GestureDescription.StrokeDescription(path,0,45)).build()
