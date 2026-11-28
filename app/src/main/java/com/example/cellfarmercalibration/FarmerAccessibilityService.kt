@@ -132,6 +132,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             override fun run() {
                 if (!running) return
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    try {
                     takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                         object : TakeScreenshotCallback {
                             override fun onSuccess(result: ScreenshotResult) {
@@ -159,8 +160,14 @@ class FarmerAccessibilityService : AccessibilityService() {
                                 appendCsv("capture_error,${System.currentTimeMillis()},,,code=$errorCode")
                             }
                         })
+                    } catch (e: Exception) {
+                        Diagnostics.log(this@FarmerAccessibilityService, android.util.Log.getStackTraceString(e))
+                        pauseAutomation()
+                        status?.text = "Screenshot request failed: ${e.javaClass.simpleName}"
+                        return
+                    }
                 }
-                handler.postDelayed(this, 250L)
+                if (running) handler.postDelayed(this, 350L)
             }
         }
         handler.post(detectorLoop!!)
