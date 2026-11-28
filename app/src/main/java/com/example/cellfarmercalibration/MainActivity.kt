@@ -10,9 +10,35 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
+object Diagnostics {
+    private var installed = false
+    @Synchronized fun log(context: android.content.Context, message: String) {
+        try {
+            val f = java.io.File(context.filesDir, "diagnostics.txt")
+            if (f.length() > 200000) f.writeText("")
+            f.appendText("${java.util.Date()} $message\n")
+        } catch (_: Exception) {}
+    }
+    @Synchronized fun install(context: android.content.Context) {
+        if (installed) return
+        installed = true
+        val app = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            log(app, "FATAL on ${thread.name}\n${android.util.Log.getStackTraceString(error)}")
+            previous?.uncaughtException(thread, error)
+        }
+        log(app, "Diagnostics installed; Android API ${android.os.Build.VERSION.SDK_INT}")
+    }
+    fun read(context: android.content.Context): String =
+        try { java.io.File(context.filesDir, "diagnostics.txt").readText() }
+        catch (_: Exception) { "No diagnostics recorded yet." }
+}
+
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diagnostics.install(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -44,6 +70,22 @@ class MainActivity : Activity() {
                 }
             }
         })
-        setContentView(layout)
+        layout.addView(Button(this).apply {
+            text = "Copy diagnostics"
+            setOnClickListener {
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer diagnostics", Diagnostics.read(this@MainActivity)))
+                android.widget.Toast.makeText(this@MainActivity, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "View diagnostics"
+            setOnClickListener {
+                val view = TextView(this@MainActivity).apply { text = Diagnostics.read(this@MainActivity); setTextIsSelectable(true) }
+                val scroll = android.widget.ScrollView(this@MainActivity).apply { addView(view) }
+                android.app.AlertDialog.Builder(this@MainActivity).setTitle("Diagnostics").setView(scroll).setPositiveButton("Close", null).show()
+            }
+        })
+        setContentView(android.widget.ScrollView(this).apply { addView(layout) })
     }
 }
