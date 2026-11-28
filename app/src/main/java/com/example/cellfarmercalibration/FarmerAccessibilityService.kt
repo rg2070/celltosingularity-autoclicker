@@ -75,6 +75,9 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var trackX = -1f
     private var trackY = -1f
     private var misses = 0
+    private var streak = 0
+    private var vx = 0f
+    private var vy = 0f
     private var running = false
     private var minimized = false
     private var mode = "E"
@@ -140,7 +143,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         learnButton("LEARN STAR") {
             if (running) pauseAutomation()
-            learning = true; confirmed = false; frames = 0; misses = 0
+            learning = true; confirmed = false; frames = 0; misses = 0; streak = 0; vx = 0f; vy = 0f
             previousMask = BooleanArray(0); background = IntArray(0)
             trackX = -1f; trackY = -1f
             File(filesDir, "star-learning.csv").writeText("event,elapsed_ms,x_norm,y_norm,detail\n")
@@ -272,7 +275,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         for (y in 0 until rows) for (x in 0 until cols) {
             val px = (x + 0.5f) * bitmap.width / cols
             val py = (y + 0.5f) * bitmap.height / rows
-            if (py < bitmap.height * .08f || py > bitmap.height * .92f) continue
+            if (py > bitmap.height * .97f) continue
             if (panel != null && px >= pos[0] && px < pos[0]+panel!!.width && py >= pos[1] && py < pos[1]+panel!!.height) continue
             val c = bitmap.getPixel(px.toInt(), py.toInt())
             val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
@@ -299,17 +302,31 @@ class FarmerAccessibilityService : AccessibilityService() {
                     if (!seen[j] && mask[j] && background[j] <= max(1,frames/8)) { seen[j]=true; queue[tail++]=j }
                 }
             }
-            if (tail in 2..180 && changed > 0) candidates.add(Triple((sx.toFloat()/tail+.5f)/cols,(sy.toFloat()/tail+.5f)/rows,tail))
+            if (tail in 2..500 && changed > 0) candidates.add(Triple((sx.toFloat()/tail+.5f)/cols,(sy.toFloat()/tail+.5f)/rows,tail))
         }
         previousMask = mask
-        val ranked = candidates.sortedByDescending { it.third }.take(8)
-        for (a in ranked) starLog("candidate",a.first,a.second,"cells=${a.third}")
         if (confirmed) {
-            val best = if (trackX < 0) ranked.firstOrNull() else ranked.minByOrNull { (it.first-trackX)*(it.first-trackX)+(it.second-trackY)*(it.second-trackY) }
-            if (best != null && (trackX < 0 || (best.first-trackX)*(best.first-trackX)+(best.second-trackY)*(best.second-trackY)<.04f)) {
-                trackX=best.first; trackY=best.second; misses=0
-                starLog("provisional_track",trackX,trackY,"cells=${best.third}")
-            } else { misses++; starLog("track_missing",-1f,-1f,"frames=$misses") }
+            val best = if (trackX < 0) {
+                candidates.filter { it.first in .65f.. .95f && it.second in .64f.. .88f }
+                    .minByOrNull { kotlin.math.abs(it.first-.78f)+kotlin.math.abs(it.second-.74f) }
+            } else {
+                val px = trackX + vx * (misses+1)
+                val py = trackY + vy * (misses+1)
+                candidates.filter { kotlin.math.abs(it.first-px)<.035f+misses*.008f && kotlin.math.abs(it.second-py)<.025f+misses*.006f }
+                    .minByOrNull { (it.first-px)*(it.first-px)+(it.second-py)*(it.second-py)*3f }
+            }
+            if (best != null) {
+                if (trackX >= 0) {
+                    vx = .5f*vx + .5f*(best.first-trackX)/(misses+1)
+                    vy = .5f*vy + .5f*(best.second-trackY)/(misses+1)
+                }
+                trackX=best.first; trackY=best.second; misses=0; streak++
+                starLog(if (streak>=4) "consistent_track" else "acquiring",trackX,trackY,"cells=${best.third}")
+            } else {
+                misses++
+                if (misses == 1 || misses == 4 || misses == 8) starLog("track_missing",trackX,trackY,"frames=$misses")
+                if (misses >= 8) { trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f }
+            }
         }
         refreshStatus()
     }
@@ -373,7 +390,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (confirmed) "Confirmed presence; provisional tracking" else "Waiting for manual confirmation"}\nTaps disabled"; return }
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (confirmed) "Confirmed presence; tracking ($streak matches)" else "Waiting for manual confirmation"}\nTaps disabled"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
