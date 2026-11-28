@@ -74,7 +74,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             refreshStatus()
         }
         button("MINIMISE") { minimizeOverlay() }
-        button("CLOSE") { stopSelf() }
+        button("CLOSE") { pauseAutomation(); disableSelf() }
         root.addView(row)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -94,7 +94,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         minimized = true
         val bubble = Button(this).apply {
             text = "CF"
-            setOnClickListener { minimized = false; showOverlay() }
+            setOnClickListener { windowManager?.removeView(this); panel = null; minimized = false; showOverlay() }
         }
         panel = bubble
         val lp = WindowManager.LayoutParams(
@@ -130,12 +130,21 @@ class FarmerAccessibilityService : AccessibilityService() {
                         object : TakeScreenshotCallback {
                             override fun onSuccess(result: ScreenshotResult) {
                                 val hw: HardwareBuffer = result.hardwareBuffer
-                                val bitmap = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
-                                if (bitmap != null) {
-                                    detectCandidate(bitmap)
-                                    bitmap.recycle()
-                                }
-                                hw.close()
+                                try {
+                                    if (running) {
+                                        val hardwareBitmap = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                                        try {
+                                            val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                            try {
+                                                if (bitmap != null) detectCandidate(bitmap)
+                                            } finally { bitmap?.recycle() }
+                                        } finally { hardwareBitmap?.recycle() }
+                                    }
+                                } catch (e: Exception) {
+                                    appendCsv("capture_error,${System.currentTimeMillis()},,,${e.javaClass.simpleName}")
+                                    pauseAutomation()
+                                    status?.text = "Capture failed: ${e.javaClass.simpleName}"
+                                } finally { hw.close() }
                             }
                             override fun onFailure(errorCode: Int) {
                                 appendCsv("capture_error,${System.currentTimeMillis()},,,code=$errorCode")
