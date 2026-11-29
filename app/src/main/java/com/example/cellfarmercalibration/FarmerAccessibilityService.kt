@@ -88,6 +88,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var claimStage = 0
     private var claimAt = 0L
     private var popupFrames = 0
+    private var claimRetries = 0
+    private var lastTrialTick = 0L
     private var claims = 0
     private var gamePackage: String? = null
     private var foregroundPackage: String? = null
@@ -180,9 +182,9 @@ class FarmerAccessibilityService : AccessibilityService() {
             farm=farming; totalFingers=0; weightedFingers=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano; nanoPending = false
             claiming = collect
-            claimStage = 0; popupFrames = 0; claims = 0
+            claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v8 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v9 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -191,6 +193,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             learning = true; confirmed = false; frames = 0; misses = 0; autoCount = 0; previousSpawn = -1L; acquiredAt = 0L; streak = 0; vx = 0f; vy = 0f
             previousMask = BooleanArray(0); background = IntArray(0)
             trackX = -1f; trackY = -1f
+            val oldLog=File(filesDir,"star-learning.csv")
+            if(oldLog.exists()) File(filesDir,"star-history.csv").appendText("\nSESSION "+System.currentTimeMillis()+"\n"+oldLog.readText())
             File(filesDir, "star-learning.csv").writeText("event,elapsed_ms,x_norm,y_norm,detail\n")
             startCalibration(false, true)
             if(farm) scheduleFarm()
@@ -399,7 +403,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                                 claimTap(bitmap,.067f,.754f,"nanobot_tap")
                             } else {
                                 if(nanoTest) starLog("nano_skip",.067f,.754f,if(nanoActive(bitmap)) "already active" else "cooldown or uncertain; no reset probe")
-                                claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                                claimRetries=0; claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                                 claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
                             }
                             return
@@ -410,7 +414,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 }
                 if (nanoPending && nanoPhase!=2 && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
                     nanoPending=false
-                    claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                    claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                     claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
                     return
                 }
@@ -487,9 +491,10 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun scheduleFarm() {
         val generation=captureGeneration
-        val points=listOf(.38f to .48f,.44f to .53f,.33f to .52f,.42f to .44f,.48f to .49f)
+        val points=listOf(.38f to .48f,.44f to .53f,.33f to .52f,.42f to .44f,.48f to .49f,.31f to .46f,.36f to .56f,.46f to .57f,.49f to .43f,.40f to .59f)
         val intervals=listOf(50L,40L,30L,25L,20L,15L,10L)
-        val fingers=listOf(1,2,3,5)
+        val fingers=listOf(1,2,3,5,6,8,10).filter { it<=android.accessibilityservice.GestureDescription.getMaxStrokeCount() }
+        val half=fingers.size*intervals.size
         tapLoop=object: Runnable {
             override fun run() {
                 if(!running || !farm || generation!=captureGeneration) return
@@ -497,11 +502,12 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
                 val allowed=System.currentTimeMillis()-observationStart>=18000 && claimStage==0 && !nanoPending && streak==0
+                if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
-                val step=farmStep.coerceAtMost(55)
-                val count=fingers[(step/7)%4]
+                val step=farmStep.coerceAtMost(half*2-1)
+                val count=fingers[(step/7)%fingers.size]
                 val interval=intervals[step%7]
-                val stagger=step>=28
+                val stagger=step>=half
                 val duration=if(stagger) count*3L else 1L
                 val dm=resources.displayMetrics
                 val pos=IntArray(2); panel?.getLocationOnScreen(pos)
@@ -522,11 +528,13 @@ class FarmerAccessibilityService : AccessibilityService() {
                         if(ok) { totalFingers+=actual; weightedFingers+=actual*(if(boosted) 30L else 1L) }
                         if(!boosted && claimStage==0 && !nanoPending) {
                             if(ok) farmDone+=actual else farmFailed++
-                            farmTime+=android.os.SystemClock.uptimeMillis()-now
+                            val end=android.os.SystemClock.uptimeMillis()
+                            farmTime+=if(lastTrialTick==0L) end-now else (end-lastTrialTick).coerceAtMost(150L)
+                            lastTrialTick=end
                             if(farmStart==0L) farmStart=now
                             if(farmTime>=3000L) {
-                                starLog("tap_trial",-1f,-1f,"step=$step fingers=$count interval=$interval stagger=$stagger completed=$farmDone cancelled=$farmFailed gesture_ms=$farmTime")
-                                farmStep=(farmStep+1)%56; farmTime=0; farmDone=0; farmFailed=0; farmStart=0
+                                starLog("tap_trial",-1f,-1f,"step=$step fingers=$count interval=$interval stagger=$stagger completed=$farmDone cancelled=$farmFailed active_ms=$farmTime")
+                                farmStep=(farmStep+1)%(half*2); farmTime=0; farmDone=0; farmFailed=0; farmStart=0; lastTrialTick=0
                             }
                         }
                     }
@@ -587,7 +595,19 @@ class FarmerAccessibilityService : AccessibilityService() {
         val ok=buttonMatch(.535f,false) && darkHeader(.45f)
         val now=System.currentTimeMillis()
         if(now-claimAt>8000L) {
-            starLog("claim_timeout",-1f,-1f,"stage=$claimStage"); pauseAutomation(); return
+            val retryBoost=boost && (claimStage==1 || claimStage==2)
+            val retryOk=ok && !boost && (claimStage==2 || claimStage==3)
+            if(claimRetries==0 && (retryBoost || retryOk)) {
+                claimRetries++; claimAt=now; popupFrames=0
+                starLog("claim_retry",-1f,-1f,"stage=$claimStage step=$farmStep")
+                if(retryBoost) { claimStage=2; claimTap(bitmap,.50f,.573f,"boost_retry") }
+                else { claimStage=3; boostUntil=now+15000L; claimTap(bitmap,.50f,.535f,"reward_retry") }
+                return
+            }
+            val detail="stage=$claimStage step=$farmStep boost=$boost ok=$ok retries=$claimRetries completed=$totalFingers"
+            starLog("claim_timeout",-1f,-1f,detail)
+            Diagnostics.log(this,"Suspected reward freeze: $detail")
+            pauseAutomation(); return
         }
         val matched=when(claimStage) { 1 -> boost; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
         popupFrames=if(matched) popupFrames+1 else 0
