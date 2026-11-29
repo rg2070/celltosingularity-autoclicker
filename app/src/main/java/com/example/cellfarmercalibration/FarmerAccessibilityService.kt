@@ -347,6 +347,40 @@ class FarmerAccessibilityService : AccessibilityService() {
         File(filesDir, "star-learning.csv").appendText("$event,${System.currentTimeMillis()-observationStart},$x,$y,$detail\n")
     }
 
+    private var quantumAt=0L
+    private var quantumAttempts=0
+    private var quantumFrames=0
+    private fun quantumFrame(b: Bitmap): Boolean {
+        fun pixel(x:Float,y:Float)=b.getPixel((x*b.width).toInt(),(y*b.height).toInt())
+        val purple=(0..10).count { val v=pixel(.18f+it*.064f,.58f); Color.red(v) in 85..155 && Color.green(v) in 50..125 && Color.blue(v)>Color.red(v)+15 }
+        val gold=(0..12).sumOf { y -> (0..12).count { x -> val v=pixel(.38f+x*.02f,.38f+y*.006f); Color.red(v)>175 && Color.green(v)>100 && Color.blue(v)<100 } }
+        val match=purple>=8 && gold>=8
+        if(!match) {
+            quantumFrames=0
+            if(quantumAt!=0L) { starLog("quantum_dialog_gone",-1f,-1f,"attempts=$quantumAttempts"); quantumAt=0L; quantumAttempts=0 }
+            return false
+        }
+        quantumFrames++
+        if(!gameIsActive() || dragging || farmBusy || quantumFrames<2) return true
+        val now=System.currentTimeMillis()
+        if(quantumAt!=0L && now-quantumAt<3500L) return true
+        if(quantumAttempts>=2) { starLog("quantum_timeout",-1f,-1f,"dialog persists"); pauseAutomation(); return true }
+        val px=.50f*b.width; val py=.58f*b.height
+        val pos=IntArray(2); panel?.getLocationOnScreen(pos)
+        if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) { pauseAutomation(); return true }
+        quantumAt=now; quantumAttempts++
+        val path=android.graphics.Path().apply { moveTo(px,py) }
+        val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0L,65L)).build()
+        farmBusy=true
+        val generation=captureGeneration
+        val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
+            override fun onCompleted(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) farmBusy=false }
+            override fun onCancelled(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) farmBusy=false }
+        },handler)
+        if(!accepted) farmBusy=false
+        starLog("quantum_trigger",.50f,.58f,"attempt=$quantumAttempts accepted=$accepted")
+        return true
+    }
     private var goldX=-1f
     private var goldY=-1f
     private var goldStreak=0
@@ -354,7 +388,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun observeGold(b: Bitmap) {
         val pos=IntArray(2); panel?.getLocationOnScreen(pos)
         val hits=mutableListOf<Pair<Float,Float>>()
-        for(y in 28..80) for(x in 14..84) {
+        for(y in 28..80) for(x in 3..84) {
             val px=x*b.width/100; val py=y*b.height/100
             if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) continue
             val v=b.getPixel(px,py)
@@ -374,7 +408,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             goldLast=now
             starLog("gold_candidate",x,y,"pixels=${hits.size} streak=$goldStreak")
             val tx=x+dx*.5f; val ty=y+dy*.5f
-            if(!farmBusy && !dragging && gameIsActive() && tx in .16f.. .82f && ty in .30f.. .78f) {
+            if(!farmBusy && !dragging && gameIsActive() && tx in .04f.. .82f && ty in .30f.. .70f) {
                 val px=tx*b.width; val py=ty*b.height
                 if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }!=true) {
                     val path=android.graphics.Path().apply { moveTo(px,py) }
@@ -394,6 +428,7 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun learnFrame(bitmap: Bitmap) {
         if(mode=="I" && farm) {
+            if(quantumFrame(bitmap)) return
             var selected=0
             for(y in 0..16) for(x in 0..16) {
                 val c=bitmap.getPixel(((.895f+x*.005f)*bitmap.width).toInt(),((.80f+y*.005f)*bitmap.height).toInt())
@@ -588,7 +623,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-                val allowed=frames>0 && claimStage==0 && !nanoPending && streak==0
+                val allowed=frames>0 && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
