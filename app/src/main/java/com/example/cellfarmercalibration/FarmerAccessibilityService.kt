@@ -615,7 +615,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         fun darkHeader(y: Float): Boolean = listOf(.16f,.24f,.76f,.84f).all {
             val c=sample(it,y); Color.red(c)<55 && Color.green(c)<55 && Color.blue(c)<55
         }
-        val boost=buttonMatch(.573f,true) && darkHeader(.34f)
+        val boost=(listOf(.55f,.573f,.61f).count { buttonMatch(it,true) }>=2) && (darkHeader(.33f) || darkHeader(.34f))
         val ok=buttonMatch(.535f,false) && darkHeader(.45f)
         val now=System.currentTimeMillis()
         if(now-claimAt>8000L) {
