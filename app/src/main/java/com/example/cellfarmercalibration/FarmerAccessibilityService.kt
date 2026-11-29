@@ -196,7 +196,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch7 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch8 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -209,6 +209,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(oldLog.exists()) File(filesDir,"star-history.csv").appendText("\nSESSION "+System.currentTimeMillis()+"\n"+oldLog.readText())
             File(filesDir, "star-learning.csv").writeText("event,elapsed_ms,x_norm,y_norm,detail\n")
             startCalibration(false, true)
+            startMetrics()
             if(farm) scheduleFarm()
         }
         learnButton("AUTO LEARN") { beginLearning(false) }
@@ -260,7 +261,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun startCalibration(taps: Boolean, scan: Boolean) {
-        Diagnostics.log(this, "Start: taps=$taps scan=$scan mode=$mode")
+        Diagnostics.log(this, "Start: legacyTaps=$taps farm=$farm scan=$scan mode=$mode")
         running = true
         observationStart = System.currentTimeMillis()
         appendCsv("event,time_ms,x_norm,y_norm,detail")
@@ -271,7 +272,11 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun pauseAutomation() {
-        if (running) Diagnostics.log(this, "Paused")
+        if (running) {
+            if(learning && sessionMono>0L) starLog("session_end",-1f,-1f,metrics())
+            Diagnostics.log(this, "Paused")
+        }
+        heartbeat?.let { handler.removeCallbacks(it) }; heartbeat=null; sessionMono=0L
         running = false
         captureGeneration++
         learning = false
@@ -347,8 +352,43 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var sessionMono=0L
+    private var sessionUp=0L
+    private var generated=0L
+    private var retained=0L
+    private var dropped=0L
+    private var gestureRequests=0L
+    private var gestureCallbacks=0L
+    private var gestureLatencySum=0L
+    private var gestureLatencyMax=0L
+    private var schedulerDelayMax=0L
+    private var farmDue=0L
+    private var nanoVerifyUntil=0L
+    private var heartbeat: Runnable?=null
+    private fun metrics(): String {
+        val mono=android.os.SystemClock.elapsedRealtime()
+        val up=android.os.SystemClock.uptimeMillis()
+        return "wall_ms=${System.currentTimeMillis()} elapsedRealtime=$mono uptimeMillis=$up runtime_ms=${mono-sessionMono} awake_ms=${up-sessionUp} generated=$generated retained=$retained dropped=$dropped farm_requests=$gestureRequests farm_callbacks=$gestureCallbacks pending=${gestureRequests-gestureCallbacks} callback_avg_ms=${gestureLatencySum/maxOf(1L,gestureCallbacks)} callback_max_ms=$gestureLatencyMax scheduler_max_delay_ms=$schedulerDelayMax completed_strokes=$totalFingers farmBusy=$farmBusy mode=$mode goal=$objective claiming=$claiming stage=$claimStage"
+    }
+    private fun startMetrics() {
+        sessionMono=android.os.SystemClock.elapsedRealtime(); sessionUp=android.os.SystemClock.uptimeMillis()
+        generated=0; retained=0; dropped=0; gestureRequests=0; gestureCallbacks=0; gestureLatencySum=0; gestureLatencyMax=0; schedulerDelayMax=0; farmDue=0; nanoVerifyUntil=0
+        starLog("session_start",-1f,-1f,metrics()+" baseline=5x40 fixed_step=true registered_taps=unknown")
+        heartbeat=object:Runnable {
+            override fun run() {
+                if(!running) return
+                starLog("heartbeat",-1f,-1f,metrics())
+                handler.postDelayed(this,60000L)
+            }
+        }
+        handler.postDelayed(heartbeat!!,60000L)
+    }
     private fun starLog(event: String, x: Float, y: Float, detail: String) {
-        File(filesDir, "star-learning.csv").appendText("$event,${System.currentTimeMillis()-observationStart},$x,$y,$detail\n")
+        generated++
+        try {
+            File(filesDir, "star-learning.csv").appendText("$event,${System.currentTimeMillis()-observationStart},$x,$y,${detail.replace(',', ';').replace('\n',' ')}\n")
+            retained++
+        } catch(e:Exception) { dropped++; android.util.Log.e("CellFarmer","CSV write failed",e) }
     }
 
     private var quantumAt=0L
@@ -536,6 +576,11 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun learnFrame(bitmap: Bitmap) {
+        if(nanoVerifyUntil>0L) {
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(nanoActive(bitmap) && claimStage==0 && !nanoPending) { starLog("nano_activation_verified",.067f,.754f,"active toggle visible"); nanoVerifyUntil=0L }
+            else if(now>=nanoVerifyUntil) { starLog("nano_activation_unverified",.067f,.754f,"toggle not confirmed in existing frames"); nanoVerifyUntil=0L }
+        }
         if(farm && claimStage==0 && !nanoPending && quantumFrame(bitmap)) return
         if(farm && initialScreenPending) {
             if(gameIsActive() && !dragging && handleClaimFrame(bitmap)) return
@@ -733,11 +778,12 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(!running || !farm || generation!=captureGeneration) return
                 if(!gameIsActive()) { starLog("farm_pause",-1f,-1f,"game not active"); pauseAutomation(); return }
                 val now=android.os.SystemClock.uptimeMillis()
+                if(farmDue>0L) schedulerDelayMax=maxOf(schedulerDelayMax,now-farmDue)
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
                 val allowed=frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
-                if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
+                if(!allowed || farmBusy || dragging) { farmDue=android.os.SystemClock.uptimeMillis()+10L; handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
                 val probe=false
                 val isolated=false
@@ -756,13 +802,16 @@ class FarmerAccessibilityService : AccessibilityService() {
                     val path=android.graphics.Path().apply { moveTo(x,y) }
                     builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,if(stagger) i*3L else 0L,duration))
                 }
-                val gesture=try { builder.build() } catch (_: IllegalStateException) { handler.postDelayed(this,100L); return }
+                val gesture=try { builder.build() } catch (_: IllegalStateException) { farmDue=android.os.SystemClock.uptimeMillis()+100L; handler.postDelayed(this,100L); return }
                 val actual=gesture.strokeCount
+                gestureRequests++
                 farmBusy=true
                 val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
                     private fun finish(ok:Boolean) {
                         if(generation!=captureGeneration) return
                         farmBusy=false
+                        val latency=android.os.SystemClock.uptimeMillis()-now
+                        gestureCallbacks++; gestureLatencySum+=latency; gestureLatencyMax=maxOf(gestureLatencyMax,latency)
                         if(ok) { totalFingers+=actual; ledger.taps(mode,actual,android.os.SystemClock.elapsedRealtime()) }
                         if(!probe && !boosted && claimStage==0 && !nanoPending) {
                             if(ok) farmDone+=actual else farmFailed++
@@ -779,7 +828,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                     override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) { finish(true) }
                     override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { finish(false) }
                 },handler)
-                if(!accepted) { farmBusy=false; farmFailed++; starLog("tap_rejected",-1f,-1f,"step=$step"); pauseAutomation(); return }
+                if(!accepted) { gestureRequests--; farmBusy=false; farmFailed++; starLog("tap_rejected",-1f,-1f,"step=$step"); pauseAutomation(); return }
+                farmDue=android.os.SystemClock.uptimeMillis()+maxOf(interval,duration)
                 handler.postDelayed(this,maxOf(interval,duration))
             }
         }
@@ -806,6 +856,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val path=android.graphics.Path().apply { moveTo(px,py) }
         val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
             android.accessibilityservice.GestureDescription.StrokeDescription(path,0,45)).build()
+        if(event=="nanobot_tap" || event=="nano_activate_after_recharge") nanoVerifyUntil=android.os.SystemClock.elapsedRealtime()+12000L
         starLog(event,x,y,"requested")
         if (!dispatchGesture(gesture,object: GestureResultCallback() {
             override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) { starLog("gesture_completed",x,y,event) }
