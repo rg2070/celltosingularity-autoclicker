@@ -529,7 +529,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
-                val probe=!boosted && (System.currentTimeMillis()-observationStart)%30000L<6500L
+                val probe=false
+                val isolated=(now%1500L)<100L
                 val count=if(probe) 1 else fingers[(step/intervals.size)%fingers.size]
                 val interval=if(probe) 700L else intervals[step%intervals.size]
                 val stagger=false
@@ -539,7 +540,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val pos=IntArray(2); panel?.getLocationOnScreen(pos)
                 val builder=android.accessibilityservice.GestureDescription.Builder()
                 for(i in 0 until count) {
-                    val x=points[i].first*dm.widthPixels; val y=points[i].second*dm.heightPixels
+                    val point=if(isolated && i==count-1) (.72f to .40f) else points[i]
+                    val x=point.first*dm.widthPixels; val y=point.second*dm.heightPixels
                     if(panel!=null && x>=pos[0] && x<pos[0]+panel!!.width && y>=pos[1] && y<pos[1]+panel!!.height) continue
                     val path=android.graphics.Path().apply { moveTo(x,y) }
                     builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,if(stagger) i*3L else 0L,1L))
