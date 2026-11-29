@@ -196,7 +196,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch5 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch6 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -437,7 +437,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                             sectors=sectors or (1 shl sector)
                         }
                     }
-                if(halo>=8 && Integer.bitCount(sectors)>=2 && (!plume || tail>=16))
+                val edge=cx<15f || cx>100f || cy<60f || cy>175f
+                if((halo>=8 && Integer.bitCount(sectors)>=2 && (!plume || tail>=16)) || (edge && !plume && halo>=3 && tail>=8))
                     candidates.add(Triple(cx/cols,cy/rows,tail))
             }
         }
@@ -456,8 +457,10 @@ class FarmerAccessibilityService : AccessibilityService() {
         goldX=chosen.first; goldY=chosen.second
         goldDx=dx; goldDy=dy
         goldStreak=if(best!=null) goldStreak+1 else 1
-        if(goldStreak>=4 && now-goldLast>1800L) goldHoldUntil=now+450L
-        if(goldStreak<5 || now-goldLast<1800L) return
+        val edgeTrack=goldX<.125f || goldX>.833f || goldY<.273f || goldY>.795f
+        val required=if(edgeTrack) 3 else 5
+        if(goldStreak>=required-1 && now-goldLast>1800L) goldHoldUntil=now+450L
+        if(goldStreak<required || now-goldLast<1800L) return
         val tx=goldX+dx*.35f; val ty=goldY+dy*.35f
         starLog("gold_candidate",goldX,goldY,"cells=${chosen.third} streak=$goldStreak busy=$farmBusy")
         if(farmBusy || dragging || !gameIsActive()) return
@@ -799,7 +802,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if (panel != null && px>=pos[0] && px<pos[0]+panel!!.width && py>=pos[1] && py<pos[1]+panel!!.height) {
             starLog("claim_abort",x,y,"overlay blocks target"); pauseAutomation(); return
         }
-        if (!running || !claiming || !gameIsActive()) { pauseAutomation(); return }
+        if (!running || (!claiming && !(initialScreenPending && claimStage!=0)) || !gameIsActive()) { starLog("claim_abort",x,y,"running=$running claiming=$claiming startup=$initialScreenPending active=${gameIsActive()}"); pauseAutomation(); return }
         val path=android.graphics.Path().apply { moveTo(px,py) }
         val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(
             android.accessibilityservice.GestureDescription.StrokeDescription(path,0,45)).build()
@@ -827,7 +830,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             val c=sample(it,y); Color.red(c)<55 && Color.green(c)<55 && Color.blue(c)<55
         }
         val boost=(listOf(.55f,.573f,.61f).count { buttonMatch(it,true) }>=2) && (darkHeader(.33f) || darkHeader(.34f))
-        val ok=buttonMatch(.535f,false) && darkHeader(.45f)
+        val ok=(listOf(.52f,.535f,.55f).count { buttonMatch(it,false) }>=2) && (darkHeader(.44f) || darkHeader(.45f) || darkHeader(.46f))
         val now=System.currentTimeMillis()
         if(claimStage==0) {
             if(!boost && !ok) return false
@@ -849,6 +852,10 @@ class FarmerAccessibilityService : AccessibilityService() {
             starLog("claim_timeout",-1f,-1f,detail)
             Diagnostics.log(this,"Suspected reward freeze: $detail")
             pauseAutomation(); return true
+        }
+        if(claimStage==2 && !boost && !ok && now-claimAt>1800L && (selectedScreen(bitmap,"E") != selectedScreen(bitmap,"I"))) {
+            starLog("reward_closed_unverified",-1f,-1f,"confirmation absent; gameplay visible")
+            boostUntil=0L; claimStage=3; popupFrames=0
         }
         val matched=when(claimStage) { 1 -> boost || ok; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
         popupFrames=if(matched) popupFrames+1 else 0
