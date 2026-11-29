@@ -189,14 +189,14 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            switchEnabled=farming; initialScreenPending=farming; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
+            switchEnabled=farming; initialScreenPending=farming; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
             ledger.reset(); resourceEpoch++; resourceBoost=false
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano && mode=="E"; nanoPending = false
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch2 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch3 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -478,6 +478,7 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private var objective="E"
     private var initialScreenPending=false
+    private var gardenEnteredAt=0L
     private var switchEnabled=false
     private var switchTarget=""
     private var switchAt=0L
@@ -489,6 +490,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun selectedScreen(b: Bitmap, target: String): Boolean {
         var count=0
         val y0=if(target=="I") .80f else .725f
+        val pos=IntArray(2); panel?.getLocationOnScreen(pos)
+        if(panel?.let { pos[0]<b.width*.975f && pos[0]+it.width>b.width*.895f && pos[1]<b.height*(y0+.06f) && pos[1]+it.height>b.height*y0 }==true) return false
         for(y in 0..12) for(x in 0..16) {
             val c=b.getPixel(((.895f+x*.005f)*b.width).toInt(),((y0+y*.005f)*b.height).toInt())
             if(Color.blue(c)>150 && Color.green(c)>140 && Color.blue(c)>Color.red(c)+25) count++
@@ -502,7 +505,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(switchTarget.isNotEmpty()) {
             if(now-switchAt>=700L && selectedScreen(b,switchTarget) && !selectedScreen(b,if(switchTarget=="I") "E" else "I")) {
                 mode=switchTarget; switchTarget=""; modeButton?.text="E / I: $objective"
-                claiming=mode=="E"; nanoTest=claiming
+                claiming=mode=="E"; nanoTest=claiming; if(claiming) gardenEnteredAt=now
                 resourceEpoch++; ledger.invalidate(); streak=0; misses=0; trackX=-1f; trackY=-1f; vx=0f; vy=0f
                 background=IntArray(0); previousMask=BooleanArray(0); frames=1
                 goldStreak=0; goldHoldUntil=0L; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
@@ -536,29 +539,17 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(garden==ideas) { if(System.currentTimeMillis()-observationStart>5000L) { starLog("initial_screen_unverified",-1f,-1f,"garden=$garden ideas=$ideas"); pauseAutomation() }; return }
             mode=if(garden) "E" else "I"; claiming=garden; nanoTest=garden
             initialScreenPending=false
+            if(garden) gardenEnteredAt=System.currentTimeMillis()
             if(ideas) nextGarden=System.currentTimeMillis()
             starLog("initial_screen",-1f,-1f,"goal=$objective screen=$mode")
         }
         if(farm && switchFrame(bitmap)) return
-        if(farm) {
-            var selected=0
-            for(y in 0..16) for(x in 0..16) {
-                val c=bitmap.getPixel(((.895f+x*.005f)*bitmap.width).toInt(),((.80f+y*.005f)*bitmap.height).toInt())
-                if(Color.blue(c)>150 && Color.green(c)>140 && Color.blue(c)>Color.red(c)+25) selected++
+        if(farm && mode=="I") {
+            if(!selectedScreen(bitmap,"I") || selectedScreen(bitmap,"E")) {
+                starLog("ideas_pause",-1f,-1f,"Ideas selection not verified; move overlay clear of selectors")
+                pauseAutomation(); return
             }
-            if(selected>=8 && mode=="E") {
-                starLog("mode_corrected",-1f,-1f,"E to I; tree selected")
-                mode="I"; modeButton?.text="E / I: $objective"; claiming=false; nanoTest=false; resourceEpoch++; ledger.invalidate(); streak=0; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
-            }
-            if(mode=="I" && selected<8) {
-                val pos=IntArray(2); panel?.getLocationOnScreen(pos)
-                val covered=panel?.let { pos[0]<bitmap.width*.975f && pos[0]+it.width>bitmap.width*.895f && pos[1]<bitmap.height*.88f && pos[1]+it.height>bitmap.height*.80f } ?: false
-                starLog("ideas_pause",-1f,-1f,"tree selection not verified pixels=$selected overlay_covers_icon=$covered")
-                pauseAutomation()
-                status?.text=if(covered) "Move overlay above tree icon, then FARM TEST" else "Ideas screen obscured. Check for reward window, then FARM TEST"
-                return
-            }
-            if(mode=="I") { observeGold(bitmap); frames++; return }
+            observeGold(bitmap); frames++; return
         }
         if (claiming) {
             if (!gameIsActive()) {
@@ -587,9 +578,9 @@ class FarmerAccessibilityService : AccessibilityService() {
             val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
             val i = y * cols + x
             mask[i] = b > 145 && g > 125 && r > 100 && b > r * 1.03f
-            if (elapsed < 18000 && mask[i]) background[i]++
+            if (System.currentTimeMillis()-gardenEnteredAt < 18000L && mask[i]) background[i]++
         }
-        if (elapsed < 18000) frames++
+        if (System.currentTimeMillis()-gardenEnteredAt < 18000L || frames==0) frames++
         val seen = BooleanArray(n)
         val queue = IntArray(n)
         val candidates = mutableListOf<Triple<Float,Float,Int>>()
@@ -613,7 +604,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         previousMask = mask
         run {
             val best = if (trackX < 0) {
-                candidates.filter { it.first in .70f.. .84f && it.second in .69f.. .85f }
+                candidates.filter { (it.first in .70f.. .84f && it.second in .69f.. .85f) || (farm && System.currentTimeMillis()-gardenEnteredAt<12000L && it.first in .70f.. .89f && it.second in .43f.. .69f) }
                     .minByOrNull { kotlin.math.abs(it.first-.78f)+kotlin.math.abs(it.second-.74f) }
             } else {
                 val px = trackX + vx * (misses+1)
