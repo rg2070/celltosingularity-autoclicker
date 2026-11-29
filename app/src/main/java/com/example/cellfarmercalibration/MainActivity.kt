@@ -70,7 +70,7 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Star Learning v8\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select FARM TEST for multitouch and reward calibration."
+            text = "Cell Farmer — Resource Calibration v10\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select FARM TEST for multitouch and reward calibration."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
@@ -91,6 +91,15 @@ class MainActivity : Activity() {
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer diagnostics", Diagnostics.read(this@MainActivity) + "\n--- STAR CALIBRATION ---\n" + (try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." })))
                 android.widget.Toast.makeText(this@MainActivity, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "Copy historical sessions"
+            setOnClickListener {
+                val data = listOf("star-history.csv","star-learning.csv").joinToString("\n") { name -> try { java.io.File(filesDir,name).readText() } catch (_:Exception) { "" } }
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer history",data))
+                android.widget.Toast.makeText(this@MainActivity,"History copied",android.widget.Toast.LENGTH_SHORT).show()
             }
         })
         layout.addView(Button(this).apply {
