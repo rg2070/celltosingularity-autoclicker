@@ -171,11 +171,12 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         button("TAPS") { if (running) pauseAutomation() else startCalibration(true, false) }
         button("SCAN") { if (running) pauseAutomation() else startCalibration(false, true) }
-        button("E / I: $mode") {
+        button("E / I: $objective") {
             // Idea-mode tapping remains disabled until a safe, non-generator click zone is calibrated.
             if(running) pauseAutomation()
-            mode = if (mode == "E") "I" else "E"
-            modeButton?.text="E / I: $mode"
+            objective = if (objective == "E") "I" else "E"
+            mode=objective
+            modeButton?.text="E / I: $objective"
             resourceEpoch++; ledger.invalidate()
             refreshStatus()
         }
@@ -188,14 +189,14 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            switchEnabled=farming && mode=="E"; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
+            switchEnabled=farming; initialScreenPending=farming; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
             ledger.reset(); resourceEpoch++; resourceBoost=false
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano && mode=="E"; nanoPending = false
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch1 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch2 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -475,6 +476,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         starLog("gold_tap",tx,ty,"accepted=$accepted")
     }
 
+    private var objective="E"
+    private var initialScreenPending=false
     private var switchEnabled=false
     private var switchTarget=""
     private var switchAt=0L
@@ -498,10 +501,10 @@ class FarmerAccessibilityService : AccessibilityService() {
         val now=System.currentTimeMillis()
         if(switchTarget.isNotEmpty()) {
             if(now-switchAt>=700L && selectedScreen(b,switchTarget) && !selectedScreen(b,if(switchTarget=="I") "E" else "I")) {
-                mode=switchTarget; switchTarget=""; modeButton?.text="E / I: $mode"
+                mode=switchTarget; switchTarget=""; modeButton?.text="E / I: $objective"
                 claiming=mode=="E"; nanoTest=claiming
                 resourceEpoch++; ledger.invalidate(); streak=0; misses=0; trackX=-1f; trackY=-1f; vx=0f; vy=0f
-                background=IntArray(0); previousMask=BooleanArray(0); frames=0
+                background=IntArray(0); previousMask=BooleanArray(0); frames=1
                 goldStreak=0; goldHoldUntil=0L; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
                 starLog("screen_switch_verified",-1f,-1f,"mode=$mode")
                 return true
@@ -528,6 +531,14 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun learnFrame(bitmap: Bitmap) {
         if(farm && claimStage==0 && !nanoPending && quantumFrame(bitmap)) return
+        if(farm && initialScreenPending) {
+            val garden=selectedScreen(bitmap,"E"); val ideas=selectedScreen(bitmap,"I")
+            if(garden==ideas) { if(System.currentTimeMillis()-observationStart>5000L) { starLog("initial_screen_unverified",-1f,-1f,"garden=$garden ideas=$ideas"); pauseAutomation() }; return }
+            mode=if(garden) "E" else "I"; claiming=garden; nanoTest=garden
+            initialScreenPending=false
+            if(ideas) nextGarden=System.currentTimeMillis()
+            starLog("initial_screen",-1f,-1f,"goal=$objective screen=$mode")
+        }
         if(farm && switchFrame(bitmap)) return
         if(farm) {
             var selected=0
@@ -537,7 +548,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
             if(selected>=8 && mode=="E") {
                 starLog("mode_corrected",-1f,-1f,"E to I; tree selected")
-                switchEnabled=false; mode="I"; modeButton?.text="E / I: $mode"; claiming=false; nanoTest=false; resourceEpoch++; ledger.invalidate(); streak=0; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
+                mode="I"; modeButton?.text="E / I: $objective"; claiming=false; nanoTest=false; resourceEpoch++; ledger.invalidate(); streak=0; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
             }
             if(mode=="I" && selected<8) {
                 val pos=IntArray(2); panel?.getLocationOnScreen(pos)
@@ -728,7 +739,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-                val allowed=frames>0 && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
+                val allowed=frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
@@ -853,7 +864,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             1 -> { if(boost) { boostRequested=true; claimStage=2; claimTap(bitmap,.50f,.573f,"boost_tap") } else { missedBoosts++; starLog("boost_missed",-1f,-1f,"direct reward confirmation"); claimStage=3; claimTap(bitmap,.50f,.535f,"reward_direct_ok") } }
             2 -> { boostUntil=now+15000L; claimStage=3; claimTap(bitmap,.50f,.535f,"reward_ok_tap") }
             3 -> {
-                if(switchEnabled && lastStarAt>0L) { nextIdeas=maxOf(now+1000L,boostUntil+1000L); nextGarden=lastStarAt+starPeriod-15000L; starLog("switch_schedule",-1f,-1f,"period_ms=$starPeriod ideas_in_ms=${nextIdeas-now} garden_in_ms=${nextGarden-now}") }
+                if(switchEnabled && objective=="I" && lastStarAt>0L) { nextIdeas=now; nextGarden=lastStarAt+starPeriod-15000L; starLog("switch_schedule",-1f,-1f,"period_ms=$starPeriod ideas_in_ms=${nextIdeas-now} garden_in_ms=${nextGarden-now}") }
                 claims++; starLog("claim_sequence_finished",-1f,-1f,"dialogs no longer matched count=$claims")
                 resourceEpoch++; ledger.invalidate(); claimStage=0; trackX=-1f; trackY=-1f; streak=0; misses=0; vx=0f; vy=0f
             }
