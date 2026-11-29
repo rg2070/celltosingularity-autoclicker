@@ -337,7 +337,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         resourceReader.scan(bitmap,rect) { readings ->
             if(running && generation==captureGeneration && epoch==resourceEpoch && claimStage==0 && !nanoPending && capturedMode==mode) {
                 val accepted=ledger.accept(mode,readings,android.os.SystemClock.elapsedRealtime())
-                if(accepted.isNotEmpty() && (System.currentTimeMillis()-observationStart)%10000L<1800L) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
+                if(accepted.isNotEmpty() && (accepted.any { it.contains(":tap=") } || (System.currentTimeMillis()-observationStart)%10000L<1800L)) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
                 refreshStatus()
             }
         }
@@ -529,9 +529,9 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
-                val probe=!boosted && (System.currentTimeMillis()-observationStart)%30000L<4000L
+                val probe=!boosted && (System.currentTimeMillis()-observationStart)%30000L<6500L
                 val count=if(probe) 1 else fingers[(step/intervals.size)%fingers.size]
-                val interval=if(probe) 450L else intervals[step%intervals.size]
+                val interval=if(probe) 700L else intervals[step%intervals.size]
                 val stagger=false
                 if(probe) lastTrialTick=0
                 val duration=if(stagger) count*3L else 1L
