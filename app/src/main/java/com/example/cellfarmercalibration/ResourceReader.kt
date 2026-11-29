@@ -41,6 +41,8 @@ class ResourceReader {
                         val matches=number.findAll(raw).toList()
                         if(matches.size!=1) continue
                         val m=matches[0]
+                        val mantissa=m.groupValues[1].replace(',','.').toBigDecimalOrNull() ?: continue
+                        if(mantissa<BigDecimal.ONE || mantissa>=BigDecimal.TEN) continue
                         val exp=m.groupValues[2].toIntOrNull() ?: continue
                         if(exp !in -1000..10000) continue
                         val value=try { BigDecimal(m.groupValues[1].replace(',','.')).scaleByPowerOfTen(exp) } catch(_:Exception) { continue }
@@ -78,6 +80,11 @@ class ResourceLedger {
                 if(base!=null && v.subtract(base.multiply(BigDecimal("2"))).abs()<=base.multiply(BigDecimal("0.04"))) continue
             }
             val key=if(kind.contains(":")) kind else mode+":"+kind
+            val previous=samples[key]
+            if(previous!=null && kind.endsWith(":balance")) {
+                val ratio=v.divide(previous.value,mc)
+                if(ratio<BigDecimal("0.95") || ratio>BigDecimal("2")) continue
+            }
             val old=candidates[key]
             candidates[key]=Sample(v,now)
             if(old!=null && now-old.at<=6000 && old.value.compareTo(v)==0) {
