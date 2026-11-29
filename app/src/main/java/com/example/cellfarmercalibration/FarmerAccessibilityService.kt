@@ -337,7 +337,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         resourceReader.scan(bitmap,rect) { readings ->
             if(running && generation==captureGeneration && epoch==resourceEpoch && claimStage==0 && !nanoPending && capturedMode==mode) {
                 val accepted=ledger.accept(mode,readings,android.os.SystemClock.elapsedRealtime())
-                if(accepted.isNotEmpty()) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
+                if(accepted.isNotEmpty() && (System.currentTimeMillis()-observationStart)%10000L<1800L) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
                 refreshStatus()
             }
         }
@@ -515,8 +515,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun scheduleFarm() {
         val generation=captureGeneration
         val points=listOf(.38f to .48f,.44f to .53f,.33f to .52f,.42f to .44f,.48f to .49f,.31f to .46f,.36f to .56f,.46f to .57f,.49f to .43f,.40f to .59f)
-        val intervals=listOf(50L,40L,30L,25L,20L,15L,10L)
-        val fingers=listOf(1,2,3,5,6,8,10).filter { it<=android.accessibilityservice.GestureDescription.getMaxStrokeCount() }
+        val intervals=listOf(50L,20L,10L)
+        val fingers=listOf(1,5,10).filter { it<=android.accessibilityservice.GestureDescription.getMaxStrokeCount() }
         val half=fingers.size*intervals.size
         tapLoop=object: Runnable {
             override fun run() {
@@ -529,9 +529,11 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
-                val count=fingers[(step/7)%fingers.size]
-                val interval=intervals[step%7]
-                val stagger=step>=half
+                val probe=!boosted && (System.currentTimeMillis()-observationStart)%30000L<4000L
+                val count=if(probe) 1 else fingers[(step/intervals.size)%fingers.size]
+                val interval=if(probe) 450L else intervals[step%intervals.size]
+                val stagger=false
+                if(probe) lastTrialTick=0
                 val duration=if(stagger) count*3L else 1L
                 val dm=resources.displayMetrics
                 val pos=IntArray(2); panel?.getLocationOnScreen(pos)
@@ -550,15 +552,15 @@ class FarmerAccessibilityService : AccessibilityService() {
                         if(generation!=captureGeneration) return
                         farmBusy=false
                         if(ok) { totalFingers+=actual; ledger.taps(mode,actual,android.os.SystemClock.elapsedRealtime()) }
-                        if(!boosted && claimStage==0 && !nanoPending) {
+                        if(!probe && !boosted && claimStage==0 && !nanoPending) {
                             if(ok) farmDone+=actual else farmFailed++
                             val end=android.os.SystemClock.uptimeMillis()
                             farmTime+=if(lastTrialTick==0L) end-now else (end-lastTrialTick).coerceAtMost(150L)
                             lastTrialTick=end
                             if(farmStart==0L) farmStart=now
-                            if(farmTime>=3000L) {
+                            if(farmTime>=20000L) {
                                 starLog("tap_trial",-1f,-1f,"step=$step fingers=$count interval=$interval stagger=$stagger completed=$farmDone cancelled=$farmFailed active_ms=$farmTime")
-                                farmStep=(farmStep+1)%(half*2); farmTime=0; farmDone=0; farmFailed=0; farmStart=0; lastTrialTick=0
+                                farmStep=(farmStep+1)%half; farmTime=0; farmDone=0; farmFailed=0; farmStart=0; lastTrialTick=0
                             }
                         }
                     }
