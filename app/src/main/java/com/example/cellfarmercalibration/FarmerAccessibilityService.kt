@@ -161,8 +161,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             if (running) pauseAutomation()
             claiming = collect
             claimStage = 0; popupFrames = 0; claims = 0
-            gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" || it.startsWith("com.computerlunch.") }
-            Diagnostics.log(this, "v5.1 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
+            gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
+            Diagnostics.log(this, "v5.2 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -389,9 +389,11 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun activeAppPackage(): String? {
-        return windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedByDescending { it.layer }.firstOrNull()?.root?.packageName?.toString()
-            ?: rootInActiveWindow?.packageName?.toString()
+        val active = rootInActiveWindow?.packageName?.toString()
+        if (active != null && active != packageName) return active
+        return windows.firstOrNull {
+            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+        }?.root?.packageName?.toString()
     }
 
     private fun gameIsActive(): Boolean = gamePackage != null && activeAppPackage() == gamePackage
