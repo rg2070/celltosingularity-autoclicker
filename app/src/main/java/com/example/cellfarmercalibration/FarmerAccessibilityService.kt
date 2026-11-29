@@ -151,7 +151,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch9 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch9b start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -171,7 +171,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var playButton: Button?=null
     private fun dp(n:Int)= (n*resources.displayMetrics.density+.5f).toInt()
     private fun compactButton(label:String, action:()->Unit)=Button(this).apply {
-        text=label; textSize=12f; minWidth=0; minimumWidth=0; minHeight=0; minimumHeight=0
+        text=label; textSize=14f; minWidth=0; minimumWidth=0; minHeight=0; minimumHeight=0
         setPadding(dp(4),0,dp(4),0); setOnClickListener { action() }
     }
     private fun toggleFarm() { if(running) pauseAutomation() else beginLearning(true,true,true); refreshStatus() }
@@ -188,20 +188,20 @@ class FarmerAccessibilityService : AccessibilityService() {
         val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(3),dp(2),dp(3),dp(2)); setBackgroundColor(0xE91A1D24.toInt()) }
         val row=LinearLayout(this)
         val drag=compactButton("⠿") {}
-        row.addView(drag,LinearLayout.LayoutParams(dp(28),dp(36))); attachDrag(drag,root)
+        row.addView(drag,LinearLayout.LayoutParams(dp(40),dp(44))); attachDrag(drag,root)
         modeButton=compactButton(objective) {
             if(running) pauseAutomation()
             objective=if(objective=="E") "I" else "E"; mode=objective
             resourceEpoch++; ledger.invalidate(); refreshStatus()
         }
-        row.addView(modeButton,LinearLayout.LayoutParams(dp(34),dp(36)))
+        row.addView(modeButton,LinearLayout.LayoutParams(dp(34),dp(44)))
         playButton=compactButton("▶") { toggleFarm() }
-        row.addView(playButton,LinearLayout.LayoutParams(dp(36),dp(36)))
-        row.addView(compactButton("−") { minimizeOverlay() },LinearLayout.LayoutParams(dp(30),dp(36)))
-        row.addView(compactButton("×") { pauseAutomation(); panel?.let { windowManager?.removeView(it) }; panel=null; status=null; playButton=null; modeButton=null; minimized=false },LinearLayout.LayoutParams(dp(30),dp(36)))
+        row.addView(playButton,LinearLayout.LayoutParams(dp(40),dp(44)))
+        row.addView(compactButton("−") { minimizeOverlay() },LinearLayout.LayoutParams(dp(36),dp(44)))
+        row.addView(compactButton("×") { pauseAutomation(); panel?.let { windowManager?.removeView(it) }; panel=null; status=null; playButton=null; modeButton=null; minimized=false },LinearLayout.LayoutParams(dp(36),dp(44)))
         root.addView(row)
-        status=TextView(this).apply { setTextColor(Color.WHITE); textSize=10f; maxLines=4 }
-        root.addView(status,LinearLayout.LayoutParams(dp(158),-2))
+        status=TextView(this).apply { setTextColor(Color.WHITE); textSize=12f; maxLines=5 }
+        root.addView(status,LinearLayout.LayoutParams(dp(200),-2))
         attachPanel(root)
     }
     private fun minimizeOverlay() {
@@ -209,10 +209,10 @@ class FarmerAccessibilityService : AccessibilityService() {
         val root=LinearLayout(this).apply { setBackgroundColor(0xE91A1D24.toInt()) }
         val restore=compactButton("⠿ $objective") { showOverlay() }
         modeButton=restore
-        root.addView(restore,LinearLayout.LayoutParams(dp(48),dp(40)))
+        root.addView(restore,LinearLayout.LayoutParams(dp(56),dp(44)))
         attachDrag(restore,root,true)
         playButton=compactButton("▶") { toggleFarm() }
-        root.addView(playButton,LinearLayout.LayoutParams(dp(40),dp(40)))
+        root.addView(playButton,LinearLayout.LayoutParams(dp(44),dp(44)))
         attachPanel(root)
     }
 
@@ -454,13 +454,13 @@ class FarmerAccessibilityService : AccessibilityService() {
         goldDx=dx; goldDy=dy
         goldStreak=if(best!=null) goldStreak+1 else 1
         val edgeTrack=goldX<.125f || goldX>.833f || goldY<.273f || goldY>.795f
-        val required=if(edgeTrack) 3 else 5
+        val required=if(edgeTrack) 3 else 4
         if(goldStreak>=required-1 && now-goldLast>1800L) goldHoldUntil=now+450L
         if(goldStreak<required || now-goldLast<1800L) return
         val tx=goldX+dx*.35f; val ty=goldY+dy*.35f
         starLog("gold_candidate",goldX,goldY,"cells=${chosen.third} streak=$goldStreak busy=$farmBusy")
-        if(farmBusy || dragging || !gameIsActive()) return
-        if(tx !in .015f.. .875f || ty !in .25f.. .79f || (tx<.13f && ty>.66f)) return
+        if(farmBusy || dragging || !gameIsActive()) { starLog("gold_blocked",tx,ty,"busy=$farmBusy dragging=$dragging"); return }
+        if(tx !in .015f.. .875f || ty !in .22f.. .79f || (tx<.13f && ty>.66f)) { starLog("gold_blocked",tx,ty,"outside safe target region"); return }
         val px=tx*b.width; val py=ty*b.height
         if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) return
         val path=android.graphics.Path().apply { moveTo(px,py) }
