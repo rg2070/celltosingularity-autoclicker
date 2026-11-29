@@ -115,6 +115,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var running = false
     private var minimized = false
     private var mode = "E"
+    private var modeButton: Button? = null
     private var lastDetection = 0L
     private var lastX = -1f
     private var lastY = -1f
@@ -165,7 +166,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         root.addView(status)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun button(label: String, action: () -> Unit) {
-            row.addView(Button(this).apply { text = label; setOnClickListener { action() } },
+            row.addView(Button(this).apply { text = label; if(label.startsWith("E / I")) modeButton=this; setOnClickListener { action() } },
                 LinearLayout.LayoutParams(0, -2, 1f))
         }
         button("TAPS") { if (running) pauseAutomation() else startCalibration(true, false) }
@@ -174,6 +175,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             // Idea-mode tapping remains disabled until a safe, non-generator click zone is calibrated.
             if(running) pauseAutomation()
             mode = if (mode == "E") "I" else "E"
+            modeButton?.text="E / I: $mode"
             resourceEpoch++; ledger.invalidate()
             refreshStatus()
         }
@@ -193,7 +195,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v11-gold4 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v11-gold5 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -474,14 +476,18 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun learnFrame(bitmap: Bitmap) {
-        if(mode=="I" && farm) {
-            if(quantumFrame(bitmap)) return
+        if(farm && claimStage==0 && !nanoPending && quantumFrame(bitmap)) return
+        if(farm) {
             var selected=0
             for(y in 0..16) for(x in 0..16) {
                 val c=bitmap.getPixel(((.895f+x*.005f)*bitmap.width).toInt(),((.80f+y*.005f)*bitmap.height).toInt())
                 if(Color.blue(c)>150 && Color.green(c)>140 && Color.blue(c)>Color.red(c)+25) selected++
             }
-            if(selected<8) {
+            if(selected>=8 && mode=="E") {
+                starLog("mode_corrected",-1f,-1f,"E to I; tree selected")
+                mode="I"; modeButton?.text="E / I: $mode"; claiming=false; nanoTest=false; resourceEpoch++; ledger.invalidate(); streak=0; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
+            }
+            if(mode=="I" && selected<8) {
                 val pos=IntArray(2); panel?.getLocationOnScreen(pos)
                 val covered=panel?.let { pos[0]<bitmap.width*.975f && pos[0]+it.width>bitmap.width*.895f && pos[1]<bitmap.height*.88f && pos[1]+it.height>bitmap.height*.80f } ?: false
                 starLog("ideas_pause",-1f,-1f,"tree selection not verified pixels=$selected overlay_covers_icon=$covered")
@@ -489,8 +495,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 status?.text=if(covered) "Move overlay above tree icon, then FARM TEST" else "Ideas screen obscured. Check for reward window, then FARM TEST"
                 return
             }
-            observeGold(bitmap)
-            frames++; return
+            if(mode=="I") { observeGold(bitmap); frames++; return }
         }
         if (claiming) {
             if (!gameIsActive()) {
