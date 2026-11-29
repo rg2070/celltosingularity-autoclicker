@@ -71,7 +71,8 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private var dragging = false
     private var totalFingers = 0L
-    private var weightedFingers = 0L
+    private var boostRequested = false
+    private var missedBoosts = 0
     private var farm = false
     private var farmBusy = false
     private var farmStep = 0
@@ -179,12 +180,12 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            farm=farming; totalFingers=0; weightedFingers=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
+            farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano; nanoPending = false
             claiming = collect
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v9 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v10 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -202,7 +203,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         learnButton("AUTO LEARN") { beginLearning(false) }
         learnButton("CLAIM TEST") { beginLearning(true) }
         learnButton("NANO TEST") { beginLearning(true, true) }
-        learnButton("FARM TEST") { beginLearning(true,true,true) }
+        learnButton("FARM TEST") { if(running) pauseAutomation() else beginLearning(true,true,true) }
         learnButton("STAR VISIBLE") {
             if (running && learning) {
                 confirmed = true
@@ -332,8 +333,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
             if (claimStage != 0) { handleClaimFrame(bitmap); return }
         }
-        if (nanoPending && handleNano(bitmap)) return
         if (nanoPending && System.currentTimeMillis()-nanoAt>6500L) { starLog("nano_timeout",trackX,trackY,"reacquisition failed"); pauseAutomation(); return }
+        if (nanoPending && handleNano(bitmap)) return
         val cols = 90
         val rows = 160
         val n = cols * rows
@@ -403,7 +404,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                                 claimTap(bitmap,.067f,.754f,"nanobot_tap")
                             } else {
                                 if(nanoTest) starLog("nano_skip",.067f,.754f,if(nanoActive(bitmap)) "already active" else "cooldown or uncertain; no reset probe")
-                                claimRetries=0; claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                                boostRequested=false; claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                                 claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
                             }
                             return
@@ -414,7 +415,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 }
                 if (nanoPending && nanoPhase!=2 && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
                     nanoPending=false
-                    claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                    boostRequested=false; claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                     claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
                     return
                 }
@@ -525,7 +526,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                     private fun finish(ok:Boolean) {
                         if(generation!=captureGeneration) return
                         farmBusy=false
-                        if(ok) { totalFingers+=actual; weightedFingers+=actual*(if(boosted) 30L else 1L) }
+                        if(ok) { totalFingers+=actual }
                         if(!boosted && claimStage==0 && !nanoPending) {
                             if(ok) farmDone+=actual else farmFailed++
                             val end=android.os.SystemClock.uptimeMillis()
@@ -596,12 +597,12 @@ class FarmerAccessibilityService : AccessibilityService() {
         val now=System.currentTimeMillis()
         if(now-claimAt>8000L) {
             val retryBoost=boost && (claimStage==1 || claimStage==2)
-            val retryOk=ok && !boost && (claimStage==2 || claimStage==3)
+            val retryOk=ok && !boost && (claimStage in 1..3)
             if(claimRetries==0 && (retryBoost || retryOk)) {
                 claimRetries++; claimAt=now; popupFrames=0
                 starLog("claim_retry",-1f,-1f,"stage=$claimStage step=$farmStep")
-                if(retryBoost) { claimStage=2; claimTap(bitmap,.50f,.573f,"boost_retry") }
-                else { claimStage=3; boostUntil=now+15000L; claimTap(bitmap,.50f,.535f,"reward_retry") }
+                if(retryBoost) { boostRequested=true; claimStage=2; claimTap(bitmap,.50f,.573f,"boost_retry") }
+                else { if(!boostRequested && claimStage!=3) missedBoosts++; claimStage=3; boostUntil=if(boostRequested) now+15000L else 0L; claimTap(bitmap,.50f,.535f,"reward_retry") }
                 return
             }
             val detail="stage=$claimStage step=$farmStep boost=$boost ok=$ok retries=$claimRetries completed=$totalFingers"
@@ -609,12 +610,12 @@ class FarmerAccessibilityService : AccessibilityService() {
             Diagnostics.log(this,"Suspected reward freeze: $detail")
             pauseAutomation(); return
         }
-        val matched=when(claimStage) { 1 -> boost; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
+        val matched=when(claimStage) { 1 -> boost || ok; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
         popupFrames=if(matched) popupFrames+1 else 0
         if(popupFrames<2) return
         popupFrames=0; claimAt=now
         when(claimStage) {
-            1 -> { claimStage=2; claimTap(bitmap,.50f,.573f,"boost_tap") }
+            1 -> { if(boost) { boostRequested=true; claimStage=2; claimTap(bitmap,.50f,.573f,"boost_tap") } else { missedBoosts++; starLog("boost_missed",-1f,-1f,"direct reward confirmation"); claimStage=3; claimTap(bitmap,.50f,.535f,"reward_direct_ok") } }
             2 -> { boostUntil=now+15000L; claimStage=3; claimTap(bitmap,.50f,.535f,"reward_ok_tap") }
             3 -> {
                 claims++; starLog("claim_sequence_finished",-1f,-1f,"dialogs no longer matched count=$claims")
@@ -683,7 +684,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | x30 weighted: $weightedFingers" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | missed boosts: $missedBoosts" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
