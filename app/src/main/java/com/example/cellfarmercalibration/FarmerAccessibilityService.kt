@@ -394,7 +394,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         starLog("auto_visible",trackX,trackY,"first_ms=$acquiredAt interval_ms=${if(previousSpawn<0) -1 else acquiredAt-previousSpawn}")
                         previousSpawn = acquiredAt
                         if (claiming) {
-                            if (nanoTest && !nanoActive(bitmap) && nanoOrange(bitmap)) {
+                            if (nanoTest && nanoOrange(bitmap) && !nanoActive(bitmap)) {
                                 nanoPending=true; nanoPhase=1; nanoAt=System.currentTimeMillis()
                                 claimTap(bitmap,.067f,.754f,"nanobot_tap")
                             } else {
@@ -408,7 +408,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f
                     }
                 }
-                if (nanoPending && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
+                if (nanoPending && nanoPhase!=2 && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
                     nanoPending=false
                     claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                     claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
