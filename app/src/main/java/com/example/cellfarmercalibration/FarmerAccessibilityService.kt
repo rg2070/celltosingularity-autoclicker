@@ -354,6 +354,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 pauseAutomation(); return
             }
             if (claimStage != 0) { handleClaimFrame(bitmap); return }
+            if (!nanoPending && handleClaimFrame(bitmap)) return
         }
         if (nanoPending && System.currentTimeMillis()-nanoAt>6500L) { starLog("nano_timeout",trackX,trackY,"reacquisition failed"); pauseAutomation(); return }
         if (nanoPending && handleNano(bitmap)) return
@@ -376,7 +377,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             mask[i] = b > 145 && g > 125 && r > 100 && b > r * 1.03f
             if (elapsed < 18000 && mask[i]) background[i]++
         }
-        if (elapsed < 18000) { frames++; previousMask = mask; refreshStatus(); return }
+        if (elapsed < 18000) frames++
         val seen = BooleanArray(n)
         val queue = IntArray(n)
         val candidates = mutableListOf<Triple<Float,Float,Int>>()
@@ -525,7 +526,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-                val allowed=System.currentTimeMillis()-observationStart>=18000 && claimStage==0 && !nanoPending && streak==0
+                val allowed=frames>0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
@@ -603,7 +604,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         },handler)) { starLog("claim_abort",x,y,"gesture rejected"); pauseAutomation() }
     }
 
-    private fun handleClaimFrame(bitmap: Bitmap) {
+    private fun handleClaimFrame(bitmap: Bitmap): Boolean {
         // Match wide button color and dark modal header at positions from supplied screenshots.
         fun sample(x: Float,y: Float): Int = bitmap.getPixel((x*bitmap.width).toInt(),(y*bitmap.height).toInt())
         fun buttonMatch(y: Float, purple: Boolean): Boolean {
@@ -622,6 +623,11 @@ class FarmerAccessibilityService : AccessibilityService() {
         val boost=(listOf(.55f,.573f,.61f).count { buttonMatch(it,true) }>=2) && (darkHeader(.33f) || darkHeader(.34f))
         val ok=buttonMatch(.535f,false) && darkHeader(.45f)
         val now=System.currentTimeMillis()
+        if(claimStage==0) {
+            if(!boost && !ok) return false
+            claimStage=1; claimAt=now; claimRetries=0; boostRequested=false; popupFrames=0
+            starLog("existing_reward_dialog",-1f,-1f,"boost=$boost ok=$ok")
+        }
         if(now-claimAt>8000L) {
             val retryBoost=boost && (claimStage==1 || claimStage==2)
             val retryOk=ok && !boost && (claimStage in 1..3)
@@ -630,16 +636,16 @@ class FarmerAccessibilityService : AccessibilityService() {
                 starLog("claim_retry",-1f,-1f,"stage=$claimStage step=$farmStep")
                 if(retryBoost) { boostRequested=true; claimStage=2; claimTap(bitmap,.50f,.573f,"boost_retry") }
                 else { if(!boostRequested && claimStage!=3) missedBoosts++; claimStage=3; boostUntil=if(boostRequested) now+15000L else 0L; claimTap(bitmap,.50f,.535f,"reward_retry") }
-                return
+                return true
             }
             val detail="stage=$claimStage step=$farmStep boost=$boost ok=$ok retries=$claimRetries completed=$totalFingers"
             starLog("claim_timeout",-1f,-1f,detail)
             Diagnostics.log(this,"Suspected reward freeze: $detail")
-            pauseAutomation(); return
+            pauseAutomation(); return true
         }
         val matched=when(claimStage) { 1 -> boost || ok; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
         popupFrames=if(matched) popupFrames+1 else 0
-        if(popupFrames<2) return
+        if(popupFrames<2) return true
         popupFrames=0; claimAt=now
         when(claimStage) {
             1 -> { if(boost) { boostRequested=true; claimStage=2; claimTap(bitmap,.50f,.573f,"boost_tap") } else { missedBoosts++; starLog("boost_missed",-1f,-1f,"direct reward confirmation"); claimStage=3; claimTap(bitmap,.50f,.535f,"reward_direct_ok") } }
@@ -650,6 +656,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
         }
         refreshStatus()
+        return true
     }
 
     // Heuristic seed detector: bright blue-white pixels in the lower-right orbit corridor.
