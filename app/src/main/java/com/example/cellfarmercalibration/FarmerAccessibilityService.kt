@@ -196,7 +196,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch3 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch4 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -535,12 +535,14 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun learnFrame(bitmap: Bitmap) {
         if(farm && claimStage==0 && !nanoPending && quantumFrame(bitmap)) return
         if(farm && initialScreenPending) {
+            if(gameIsActive() && !dragging && handleClaimFrame(bitmap)) return
             val garden=selectedScreen(bitmap,"E"); val ideas=selectedScreen(bitmap,"I")
-            if(garden==ideas) { if(System.currentTimeMillis()-observationStart>5000L) { starLog("initial_screen_unverified",-1f,-1f,"garden=$garden ideas=$ideas"); pauseAutomation() }; return }
+            if(garden==ideas) { if(System.currentTimeMillis()-maxOf(observationStart,claimAt,quantumAt)>5000L) { starLog("initial_screen_unverified",-1f,-1f,"garden=$garden ideas=$ideas"); pauseAutomation() }; return }
             mode=if(garden) "E" else "I"; claiming=garden; nanoTest=garden
             initialScreenPending=false
             if(garden) gardenEnteredAt=System.currentTimeMillis()
-            if(ideas) nextGarden=System.currentTimeMillis()
+            if(ideas && !(objective=="I" && lastStarAt>0L)) nextGarden=System.currentTimeMillis()
+            if(garden && objective=="I" && lastStarAt>0L) nextIdeas=System.currentTimeMillis()
             starLog("initial_screen",-1f,-1f,"goal=$objective screen=$mode")
         }
         if(farm && switchFrame(bitmap)) return
@@ -830,6 +832,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(claimStage==0) {
             if(!boost && !ok) return false
             claimStage=1; claimAt=now; claimRetries=0; boostRequested=false; popupFrames=0
+            if(switchEnabled && lastStarAt==0L) { lastStarAt=now; starLog("star_timing_estimated",-1f,-1f,"existing reward dialog; spawn time unknown") }
             starLog("existing_reward_dialog",-1f,-1f,"boost=$boost ok=$ok")
         }
         if(now-claimAt>8000L) {
