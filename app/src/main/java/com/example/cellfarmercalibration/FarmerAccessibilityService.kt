@@ -67,6 +67,9 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var nanoTest = false
+    private var nanoPending = false
+    private var nanoAt = 0L
     private var claiming = false
     private var claimStage = 0
     private var claimAt = 0L
@@ -118,7 +121,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     override fun onInterrupt() { pauseAutomation() }
 
     fun showOverlay() {
-        if (panel != null) return
+        if (panel != null && !minimized) return
+        if (minimized) { panel?.let { windowManager?.removeView(it) }; panel=null; minimized=false }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -151,14 +155,15 @@ class FarmerAccessibilityService : AccessibilityService() {
             refreshStatus()
         }
         button("MINIMISE") { minimizeOverlay() }
-        button("CLOSE") { pauseAutomation(); disableSelf() }
+        button("CLOSE") { pauseAutomation(); panel?.let { windowManager?.removeView(it) }; panel=null; status=null; minimized=false }
         root.addView(row)
         val learnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun learnButton(label: String, action: () -> Unit) {
             learnRow.addView(Button(this).apply { text = label; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        fun beginLearning(collect: Boolean) {
+        fun beginLearning(collect: Boolean, nano: Boolean = false) {
             if (running) pauseAutomation()
+            nanoTest = nano; nanoPending = false
             claiming = collect
             claimStage = 0; popupFrames = 0; claims = 0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
@@ -176,6 +181,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         learnButton("AUTO LEARN") { beginLearning(false) }
         learnButton("CLAIM TEST") { beginLearning(true) }
+        learnButton("NANO TEST") { beginLearning(true, true) }
         learnButton("STAR VISIBLE") {
             if (running && learning) {
                 confirmed = true
@@ -237,6 +243,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         captureGeneration++
         learning = false
         claiming = false
+        nanoPending = false
         detectorLoop?.let { handler.removeCallbacks(it) }
         tapLoop?.let { handler.removeCallbacks(it) }
         refreshStatus()
@@ -303,6 +310,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
             if (claimStage != 0) { handleClaimFrame(bitmap); return }
         }
+        if (nanoPending && System.currentTimeMillis()-nanoAt>3000L) { starLog("nano_timeout",trackX,trackY,"star tracking lost"); pauseAutomation(); return }
         val cols = 90
         val rows = 160
         val n = cols * rows
@@ -367,13 +375,24 @@ class FarmerAccessibilityService : AccessibilityService() {
                         starLog("auto_visible",trackX,trackY,"first_ms=$acquiredAt interval_ms=${if(previousSpawn<0) -1 else acquiredAt-previousSpawn}")
                         previousSpawn = acquiredAt
                         if (claiming) {
-                            claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
-                            claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
+                            if (nanoTest) {
+                                nanoPending=true; nanoAt=System.currentTimeMillis()
+                                claimTap(bitmap,.067f,.754f,"nanobot_tap")
+                            } else {
+                                claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                                claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
+                            }
                             return
                         }
                     } else {
                         trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f
                     }
+                }
+                if (nanoPending && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
+                    nanoPending=false
+                    claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
+                    claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
+                    return
                 }
                 if (streak >= 6) starLog("consistent_track",trackX,trackY,"cells=${best.third}")
             } else {
