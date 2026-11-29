@@ -31,8 +31,10 @@ class ResourceReader {
                         val raw=line.text
                         val rate=Regex("""/\s*[sS]""").containsMatchIn(raw)
                         val kind=when {
-                            y<.22f && rate -> "passive"
-                            y<.22f && !rate -> "balance"
+                            y in .095f.. .125f && rate && x in .28f.. .56f -> "E:passive"
+                            y in .095f.. .125f && rate && x in .57f.. .85f -> "I:passive"
+                            y in .075f.. .098f && !rate && x in .28f.. .56f -> "E:balance"
+                            y in .075f.. .098f && !rate && x in .57f.. .85f -> "I:balance"
                             y in .28f.. .72f && x in .20f.. .78f && !rate -> "tap"
                             else -> continue
                         }
@@ -67,7 +69,7 @@ class ResourceLedger {
             val values=group.map { it.value }.distinctBy { it.stripTrailingZeros() }
             if(values.size!=1) continue
             val v=values[0]
-            val key=mode+":"+kind
+            val key=if(kind.contains(":")) kind else mode+":"+kind
             val old=candidates[key]
             candidates[key]=Sample(v,now)
             if(old!=null && now-old.at<=6000 && old.value.compareTo(v)==0) {
@@ -87,6 +89,6 @@ class ResourceLedger {
     }
     fun summary(mode:String,now:Long):String {
         fun fmt(v:BigDecimal?)=v?.round(MathContext(4))?.toEngineeringString() ?: "?"
-        return mode+" tap "+fmt(get(mode,"tap",now))+" | idle "+fmt(get(mode,"passive",now))+"/s\nEst. extra "+fmt(totals[mode])+" | unpriced "+(missing[mode]?:0L)
+        return mode+" tap "+fmt(get(mode,"tap",now))+"\nIdle E "+fmt(get("E","passive",now))+"/s | I "+fmt(get("I","passive",now))+"/s\nEst. extra "+fmt(totals[mode])+" | unpriced "+(missing[mode]?:0L)
     }
 }
