@@ -142,52 +142,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
     override fun onInterrupt() { pauseAutomation() }
 
-    fun showOverlay() {
-        if (panel != null && !minimized) return
-        if (minimized) { panel?.let { windowManager?.removeView(it) }; panel=null; minimized=false }
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(18, 14, 18, 14)
-            setBackgroundColor(0xE91A1D24.toInt())
-        }
-        status = TextView(this).apply {
-            text = "CELL FARMER  •  CALIBRATION\nPAUSED — observer ready\nStar timing: learning | detections: 0"
-            setTextColor(Color.WHITE); textSize = 13f
-        }
-        val dragHandle = TextView(this).apply {
-            text = "⠿  DRAG OVERLAY"
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(8, 12, 8, 12)
-        }
-        root.addView(dragHandle)
-        attachDrag(dragHandle, root)
-        root.addView(status)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun button(label: String, action: () -> Unit) {
-            row.addView(Button(this).apply { text = label; if(label.startsWith("E / I")) modeButton=this; setOnClickListener { action() } },
-                LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        button("TAPS") { if (running) pauseAutomation() else startCalibration(true, false) }
-        button("SCAN") { if (running) pauseAutomation() else startCalibration(false, true) }
-        button("E / I: $objective") {
-            // Idea-mode tapping remains disabled until a safe, non-generator click zone is calibrated.
-            if(running) pauseAutomation()
-            objective = if (objective == "E") "I" else "E"
-            mode=objective
-            modeButton?.text="E / I: $objective"
-            resourceEpoch++; ledger.invalidate()
-            refreshStatus()
-        }
-        button("MINIMISE") { minimizeOverlay() }
-        button("CLOSE") { pauseAutomation(); panel?.let { windowManager?.removeView(it) }; panel=null; status=null; minimized=false }
-        root.addView(row)
-        val learnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun learnButton(label: String, action: () -> Unit) {
-            learnRow.addView(Button(this).apply { text = label; setOnClickListener { action() } }, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
+    private fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
             switchEnabled=farming; initialScreenPending=farming; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
             ledger.reset(); resourceEpoch++; resourceBoost=false
@@ -196,7 +151,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch8 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch9 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -212,52 +167,53 @@ class FarmerAccessibilityService : AccessibilityService() {
             startMetrics()
             if(farm) scheduleFarm()
         }
-        learnButton("AUTO LEARN") { beginLearning(false) }
-        learnButton("CLAIM TEST") { beginLearning(true) }
-        learnButton("NANO TEST") { beginLearning(true, true) }
-        learnButton("FARM TEST") { if(running) pauseAutomation() else beginLearning(true,true,true) }
-        learnButton("STAR VISIBLE") {
-            if (running && learning) {
-                confirmed = true
-                starLog("manual_visible", -1f, -1f, "user confirmed presence")
-                refreshStatus()
-            }
-        }
-        learnButton("STAR GONE") {
-            if (running && learning) {
-                starLog("manual_gone", -1f, -1f, "user confirmed disappearance")
-                refreshStatus()
-            }
-        }
-        root.addView(learnRow)
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            android.graphics.PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = overlayX; y = overlayY }
-        windowManager?.addView(root, lp)
-        panel = root
-        Diagnostics.log(this, "Overlay attached")
-    }
 
-    private fun minimizeOverlay() {
-        pauseAutomation()
-        panel?.let { windowManager?.removeView(it) }
-        panel = null
-        minimized = true
-        val bubble = Button(this).apply {
-            text = "CF"
-            setOnClickListener { windowManager?.removeView(this); panel = null; minimized = false; showOverlay() }
+    private var playButton: Button?=null
+    private fun dp(n:Int)= (n*resources.displayMetrics.density+.5f).toInt()
+    private fun compactButton(label:String, action:()->Unit)=Button(this).apply {
+        text=label; textSize=12f; minWidth=0; minimumWidth=0; minHeight=0; minimumHeight=0
+        setPadding(dp(4),0,dp(4),0); setOnClickListener { action() }
+    }
+    private fun toggleFarm() { if(running) pauseAutomation() else beginLearning(true,true,true); refreshStatus() }
+    private fun attachPanel(root:LinearLayout) {
+        windowManager=getSystemService(WINDOW_SERVICE) as WindowManager
+        val lp=WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.START; x=overlayX; y=overlayY }
+        windowManager?.addView(root,lp); panel=root; refreshStatus()
+    }
+    fun showOverlay() {
+        if(panel!=null && !minimized) return
+        panel?.let { windowManager?.removeView(it) }; panel=null; minimized=false
+        val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(3),dp(2),dp(3),dp(2)); setBackgroundColor(0xE91A1D24.toInt()) }
+        val row=LinearLayout(this)
+        val drag=compactButton("⠿") {}
+        row.addView(drag,LinearLayout.LayoutParams(dp(28),dp(36))); attachDrag(drag,root)
+        modeButton=compactButton(objective) {
+            if(running) pauseAutomation()
+            objective=if(objective=="E") "I" else "E"; mode=objective
+            resourceEpoch++; ledger.invalidate(); refreshStatus()
         }
-        panel = bubble
-        val lp = WindowManager.LayoutParams(
-            110, 110, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = overlayX; y = overlayY }
-        windowManager?.addView(bubble, lp)
-        attachDrag(bubble, bubble, true)
+        row.addView(modeButton,LinearLayout.LayoutParams(dp(34),dp(36)))
+        playButton=compactButton("▶") { toggleFarm() }
+        row.addView(playButton,LinearLayout.LayoutParams(dp(36),dp(36)))
+        row.addView(compactButton("−") { minimizeOverlay() },LinearLayout.LayoutParams(dp(30),dp(36)))
+        row.addView(compactButton("×") { pauseAutomation(); panel?.let { windowManager?.removeView(it) }; panel=null; status=null; playButton=null; modeButton=null; minimized=false },LinearLayout.LayoutParams(dp(30),dp(36)))
+        root.addView(row)
+        status=TextView(this).apply { setTextColor(Color.WHITE); textSize=10f; maxLines=4 }
+        root.addView(status,LinearLayout.LayoutParams(dp(158),-2))
+        attachPanel(root)
+    }
+    private fun minimizeOverlay() {
+        panel?.let { windowManager?.removeView(it) }; panel=null; minimized=true; status=null
+        val root=LinearLayout(this).apply { setBackgroundColor(0xE91A1D24.toInt()) }
+        val restore=compactButton("⠿ $objective") { showOverlay() }
+        modeButton=restore
+        root.addView(restore,LinearLayout.LayoutParams(dp(48),dp(40)))
+        attachDrag(restore,root,true)
+        playButton=compactButton("▶") { toggleFarm() }
+        root.addView(playButton,LinearLayout.LayoutParams(dp(40),dp(40)))
+        attachPanel(root)
     }
 
     private fun startCalibration(taps: Boolean, scan: Boolean) {
@@ -993,8 +949,12 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "FARM $mode | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | missed boosts: $missedBoosts\n${ledger.summary(mode,android.os.SystemClock.elapsedRealtime())}" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
-        status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
+        playButton?.text=if(running) "Ⅱ" else "▶"
+        modeButton?.text=if(minimized) "⠿ $objective" else objective
+        val now=System.currentTimeMillis()
+        val rate=if(now>observationStart && running) totalFingers*1000/maxOf(1L,now-observationStart) else 0
+        val star=if(nextGarden>0L) "${maxOf(0L,nextGarden-now)/1000}s" else "?"
+        status?.text=if(running) "$mode • $rate strokes/s • ★$claims\nGarden in $star\n"+ledger.summary(mode,android.os.SystemClock.elapsedRealtime()).substringBefore("\nExpected") else "Paused • $objective"
     }
 
     private fun appendCsv(line: String) {
