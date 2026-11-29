@@ -347,6 +347,34 @@ class FarmerAccessibilityService : AccessibilityService() {
         File(filesDir, "star-learning.csv").appendText("$event,${System.currentTimeMillis()-observationStart},$x,$y,$detail\n")
     }
 
+    private var goldX=-1f
+    private var goldY=-1f
+    private var goldStreak=0
+    private var goldLast=0L
+    private fun observeGold(b: Bitmap) {
+        val pos=IntArray(2); panel?.getLocationOnScreen(pos)
+        val hits=mutableListOf<Pair<Float,Float>>()
+        for(y in 28..80) for(x in 14..84) {
+            val px=x*b.width/100; val py=y*b.height/100
+            if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) continue
+            val v=b.getPixel(px,py)
+            val r=Color.red(v); val g=Color.green(v); val blue=Color.blue(v)
+            if(r>175 && g in 65..195 && r>g+35 && blue<65) hits.add(x/100f to y/100f)
+        }
+        if(hits.size !in 5..100) { goldStreak=0; return }
+        val x=hits.map { it.first }.average().toFloat()
+        val y=hits.map { it.second }.average().toFloat()
+        if(hits.any { kotlin.math.abs(it.first-x)>.09f || kotlin.math.abs(it.second-y)>.07f }) { goldStreak=0; return }
+        val distance=kotlin.math.abs(x-goldX)+kotlin.math.abs(y-goldY)
+        goldStreak=if(distance in .003f.. .15f) goldStreak+1 else 0
+        goldX=x; goldY=y
+        val now=System.currentTimeMillis()
+        if(goldStreak>=3 && now-goldLast>3000L) {
+            goldLast=now
+            starLog("gold_candidate",x,y,"pixels=${hits.size} streak=$goldStreak")
+        }
+    }
+
     private fun learnFrame(bitmap: Bitmap) {
         if(mode=="I" && farm) {
             var selected=0
@@ -362,6 +390,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 status?.text=if(covered) "Move overlay above tree icon, then FARM TEST" else "Ideas screen obscured. Check for reward window, then FARM TEST"
                 return
             }
+            observeGold(bitmap)
             frames++; return
         }
         if (claiming) {
