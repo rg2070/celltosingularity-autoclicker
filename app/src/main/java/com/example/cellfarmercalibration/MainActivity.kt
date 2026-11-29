@@ -70,7 +70,7 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Star Learning v6\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select NANO TEST for the nanobot and reward test."
+            text = "Cell Farmer — Star Learning v7\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select FARM TEST for multitouch and reward calibration."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
