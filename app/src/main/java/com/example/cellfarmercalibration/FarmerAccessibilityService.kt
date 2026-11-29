@@ -196,7 +196,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch6 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch7 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -829,14 +829,23 @@ class FarmerAccessibilityService : AccessibilityService() {
         fun darkHeader(y: Float): Boolean = listOf(.16f,.24f,.76f,.84f).all {
             val c=sample(it,y); Color.red(c)<55 && Color.green(c)<55 && Color.blue(c)<55
         }
-        val boost=(listOf(.55f,.573f,.61f).count { buttonMatch(it,true) }>=2) && (darkHeader(.33f) || darkHeader(.34f))
-        val ok=(listOf(.52f,.535f,.55f).count { buttonMatch(it,false) }>=2) && (darkHeader(.44f) || darkHeader(.45f) || darkHeader(.46f))
+        val purpleRows=listOf(.55f,.573f,.61f).count { buttonMatch(it,true) }
+        val gameplay=selectedScreen(bitmap,"E") != selectedScreen(bitmap,"I")
+        val boost=purpleRows>=2 && ((darkHeader(.33f) || darkHeader(.34f)) || !gameplay)
+        val blueRows=listOf(.52f,.535f,.55f).count { buttonMatch(it,false) }
+        val ok=blueRows>=2 && ((darkHeader(.44f) || darkHeader(.45f) || darkHeader(.46f)) || !gameplay)
         val now=System.currentTimeMillis()
         if(claimStage==0) {
             if(!boost && !ok) return false
             claimStage=1; claimAt=now; claimRetries=0; boostRequested=false; popupFrames=0
             if(switchEnabled && lastStarAt==0L) { lastStarAt=now; starLog("star_timing_estimated",-1f,-1f,"existing reward dialog; spawn time unknown") }
             starLog("existing_reward_dialog",-1f,-1f,"boost=$boost ok=$ok")
+        }
+        if(claimStage in 1..2 && !boost && !ok && !gameplay && now-claimAt>2200L && claimRetries==0 && !dragging) {
+            claimRetries++; claimAt=now; popupFrames=0
+            if(claimStage==1) { claimStage=2; boostRequested=true; starLog("coordinate_fallback",.50f,.573f,"expected boost; modal obscures selectors"); claimTap(bitmap,.50f,.573f,"boost_coordinate") }
+            else { claimStage=3; boostUntil=0L; starLog("coordinate_fallback",.50f,.535f,"expected confirmation; modal obscures selectors"); claimTap(bitmap,.50f,.535f,"ok_coordinate") }
+            return true
         }
         if(now-claimAt>8000L) {
             val retryBoost=boost && (claimStage==1 || claimStage==2)
@@ -857,7 +866,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             starLog("reward_closed_unverified",-1f,-1f,"confirmation absent; gameplay visible")
             boostUntil=0L; claimStage=3; popupFrames=0
         }
-        val matched=when(claimStage) { 1 -> boost || ok; 2 -> ok && !boost; 3 -> !ok && !boost; else -> false }
+        val matched=when(claimStage) { 1 -> boost || ok; 2 -> ok && !boost; 3 -> !ok && !boost && gameplay; else -> false }
         popupFrames=if(matched) popupFrames+1 else 0
         if(popupFrames<2) return true
         popupFrames=0; claimAt=now
