@@ -193,7 +193,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v11-gold3 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v11-gold4 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -387,19 +387,21 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var goldStreak=0
     private var goldLast=0L
     private var goldHoldUntil=0L
+    private var goldDx=0f
+    private var goldDy=0f
     private fun observeGold(b: Bitmap) {
         val pos=IntArray(2); panel?.getLocationOnScreen(pos)
         val cols=120; val rows=220
         val mask=BooleanArray(cols*rows)
+        val yellow=BooleanArray(cols*rows)
         for(y in 48..190) for(x in 1..117) {
             if(x>105 && y>80) continue
-            // Reject the ordinary Ideas particle plume above the farming points.
-            if(x in 28..65 && y in 65..139) continue
             if(x<15 && y>145) continue
             val px=x*b.width/cols; val py=y*b.height/rows
             if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) continue
             val v=b.getPixel(px,py)
             val r=Color.red(v); val g=Color.green(v); val blue=Color.blue(v)
+            yellow[y*cols+x]=r>165 && g>145 && blue<110 && g>blue+65
             mask[y*cols+x]=r>155 && g in 55..205 && r>g+30 && blue<85
         }
         val q=IntArray(mask.size)
@@ -418,18 +420,38 @@ class FarmerAccessibilityService : AccessibilityService() {
                     if(mask[j]) { mask[j]=false; q[tail++]=j }
                 }
             }
-            if(tail in 8..220) candidates.add(Triple(sx.toFloat()/tail/cols,sy.toFloat()/tail/rows,tail))
+            if(tail in 8..220) {
+                val cx=sx.toFloat()/tail; val cy=sy.toFloat()/tail
+                val plume=cx in 28f..65f && cy in 65f..139f
+                var halo=0; var sectors=0
+                for(yy in maxOf(0,cy.toInt()-15)..minOf(rows-1,cy.toInt()+15))
+                    for(xx in maxOf(0,cx.toInt()-15)..minOf(cols-1,cx.toInt()+15)) {
+                        val dx=xx-cx; val dy=yy-cy
+                        val d=dx*dx+dy*dy
+                        if(d in 36f..225f && yellow[yy*cols+xx]) {
+                            halo++
+                            val sector=(if(dx>=0) 1 else 0)+(if(dy>=0) 2 else 0)
+                            sectors=sectors or (1 shl sector)
+                        }
+                    }
+                if(!plume || (halo>=6 && Integer.bitCount(sectors)>=2))
+                    candidates.add(Triple(cx/cols,cy/rows,tail))
+            }
         }
         val now=System.currentTimeMillis()
         val best=if(goldStreak>0) candidates.filter {
             val d=kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY)
-            d in .012f.. .15f && kotlin.math.abs(it.first-goldX)>=.008f
+            val dx=it.first-goldX; val dy=it.second-goldY
+            val dot=dx*goldDx+dy*goldDy
+            val norm=kotlin.math.sqrt((dx*dx+dy*dy)*(goldDx*goldDx+goldDy*goldDy))
+            d in .009f.. .15f && (goldStreak<2 || (norm>0f && dot>norm*.65f))
         }.minByOrNull { kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY) }
         else null
         val chosen=best ?: candidates.maxByOrNull { it.third }
         if(chosen==null) { goldStreak=0; return }
         val dx=chosen.first-goldX; val dy=chosen.second-goldY
         goldX=chosen.first; goldY=chosen.second
+        goldDx=dx; goldDy=dy
         goldStreak=if(best!=null) goldStreak+1 else 1
         if(goldStreak>=2 && now-goldLast>1800L) goldHoldUntil=now+450L
         if(goldStreak<3 || now-goldLast<1800L) return
