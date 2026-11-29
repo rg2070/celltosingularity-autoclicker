@@ -195,7 +195,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v11-gold5 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v11-gold6 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -436,7 +436,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                             sectors=sectors or (1 shl sector)
                         }
                     }
-                if(!plume || (halo>=6 && Integer.bitCount(sectors)>=2))
+                if(halo>=8 && Integer.bitCount(sectors)>=2 && (!plume || tail>=16))
                     candidates.add(Triple(cx/cols,cy/rows,tail))
             }
         }
@@ -446,7 +446,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             val dx=it.first-goldX; val dy=it.second-goldY
             val dot=dx*goldDx+dy*goldDy
             val norm=kotlin.math.sqrt((dx*dx+dy*dy)*(goldDx*goldDx+goldDy*goldDy))
-            d in .009f.. .15f && (goldStreak<2 || (norm>0f && dot>norm*.65f))
+            d in .009f.. .15f && (goldStreak<2 || (norm>0f && dot>norm*.88f && kotlin.math.abs(dx-goldDx)+kotlin.math.abs(dy-goldDy)<.035f))
         }.minByOrNull { kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY) }
         else null
         val chosen=best ?: candidates.maxByOrNull { it.third }
@@ -455,8 +455,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         goldX=chosen.first; goldY=chosen.second
         goldDx=dx; goldDy=dy
         goldStreak=if(best!=null) goldStreak+1 else 1
-        if(goldStreak>=2 && now-goldLast>1800L) goldHoldUntil=now+450L
-        if(goldStreak<3 || now-goldLast<1800L) return
+        if(goldStreak>=4 && now-goldLast>1800L) goldHoldUntil=now+450L
+        if(goldStreak<5 || now-goldLast<1800L) return
         val tx=goldX+dx*.35f; val ty=goldY+dy*.35f
         starLog("gold_candidate",goldX,goldY,"cells=${chosen.third} streak=$goldStreak busy=$farmBusy")
         if(farmBusy || dragging || !gameIsActive()) return
