@@ -61,14 +61,22 @@ class ResourceLedger {
     private val totals=mutableMapOf<String,BigDecimal>()
     private val missing=mutableMapOf<String,Long>()
     private val mc=MathContext.DECIMAL128
+    private val doubleChance=mutableMapOf("E" to BigDecimal("0.30"),"I" to BigDecimal("0.30"))
+    fun setDoubleChance(mode:String,chance:BigDecimal) { if(chance>=BigDecimal.ZERO && chance<=BigDecimal.ONE) doubleChance[mode]=chance }
     fun reset() { samples.clear(); candidates.clear(); totals.clear(); missing.clear() }
     fun invalidate() { samples.clear(); candidates.clear() }
     fun accept(mode:String,readings:List<ResourceReader.Reading>,now:Long):List<String> {
         val accepted=mutableListOf<String>()
         for((kind,group) in readings.groupBy { it.kind }) {
-            val values=group.map { it.value }.distinctBy { it.stripTrailingZeros() }
-            if(values.size!=1) continue
+            val values=group.map { it.value }.distinctBy { it.stripTrailingZeros() }.sorted()
+            if(values.isEmpty()) continue
             val v=values[0]
+            if(values.size>1 && (kind!="tap" || values.any { it.subtract(v.multiply(BigDecimal("2"))).abs()>v.multiply(BigDecimal("0.04")) && it.compareTo(v)!=0 })) continue
+            // A single doubled notification is ambiguous; retain a recently confirmed base.
+            if(kind=="tap") {
+                val base=get(mode,"tap",now)
+                if(base!=null && v.subtract(base.multiply(BigDecimal("2"))).abs()<=base.multiply(BigDecimal("0.04"))) continue
+            }
             val key=if(kind.contains(":")) kind else mode+":"+kind
             val old=candidates[key]
             candidates[key]=Sample(v,now)
@@ -84,11 +92,11 @@ class ResourceLedger {
     fun taps(mode:String,count:Int,now:Long) {
         val value=get(mode,"tap",now)
         if(value==null) { missing[mode]=(missing[mode]?:0L)+count; return }
-        val gain=value.multiply(BigDecimal.valueOf(count.toLong()),mc)
+        val gain=value.multiply(BigDecimal.ONE.add(doubleChance[mode]?:BigDecimal.ZERO),mc).multiply(BigDecimal.valueOf(count.toLong()),mc)
         totals[mode]=(totals[mode]?:BigDecimal.ZERO).add(gain,mc)
     }
     fun summary(mode:String,now:Long):String {
         fun fmt(v:BigDecimal?)=v?.round(MathContext(4))?.toEngineeringString() ?: "?"
-        return mode+" tap "+fmt(get(mode,"tap",now))+"\nIdle E "+fmt(get("E","passive",now))+"/s | I "+fmt(get("I","passive",now))+"/s\nEst. extra "+fmt(totals[mode])+" | unpriced "+(missing[mode]?:0L)
+        return mode+" tap "+fmt(get(mode,"tap",now))+"\nIdle E "+fmt(get("E","passive",now))+"/s | I "+fmt(get("I","passive",now))+"/s\nExpected extra (touch-based) "+fmt(totals[mode])+" | unpriced "+(missing[mode]?:0L)
     }
 }
