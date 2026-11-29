@@ -188,11 +188,11 @@ class FarmerAccessibilityService : AccessibilityService() {
             if (running) pauseAutomation()
             ledger.reset(); resourceEpoch++; resourceBoost=false
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
-            nanoTest = nano; nanoPending = false
-            claiming = collect
+            nanoTest = nano && mode=="E"; nanoPending = false
+            claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v10 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v11 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -348,6 +348,15 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun learnFrame(bitmap: Bitmap) {
+        if(mode=="I" && farm) {
+            var selected=0
+            for(y in 0..16) for(x in 0..16) {
+                val c=bitmap.getPixel(((.895f+x*.005f)*bitmap.width).toInt(),((.80f+y*.005f)*bitmap.height).toInt())
+                if(Color.blue(c)>150 && Color.green(c)>140 && Color.blue(c)>Color.red(c)+25) selected++
+            }
+            if(selected<8) { starLog("ideas_pause",-1f,-1f,"tree selection not verified"); pauseAutomation(); return }
+            frames++; return
+        }
         if (claiming) {
             if (!gameIsActive()) {
                 starLog("claim_abort",-1f,-1f,"game not active")
@@ -522,7 +531,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         tapLoop=object: Runnable {
             override fun run() {
                 if(!running || !farm || generation!=captureGeneration) return
-                if(!gameIsActive() || mode!="E") { pauseAutomation(); return }
+                if(!gameIsActive()) { starLog("farm_pause",-1f,-1f,"game not active"); pauseAutomation(); return }
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
@@ -562,7 +571,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                             lastTrialTick=end
                             if(farmStart==0L) farmStart=now
                             if(farmTime>=20000L) {
-                                starLog("tap_trial",-1f,-1f,"step=$step fingers=$count interval=$interval stagger=$stagger completed=$farmDone cancelled=$farmFailed active_ms=$farmTime")
+                                starLog("tap_trial",-1f,-1f,"mode=$mode step=$step fingers=$count interval=$interval stagger=$stagger completed=$farmDone cancelled=$farmFailed active_ms=$farmTime")
                                 farmStep=(farmStep+1)%half; farmTime=0; farmDone=0; farmFailed=0; farmStart=0; lastTrialTick=0
                             }
                         }
@@ -718,7 +727,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | missed boosts: $missedBoosts\n${ledger.summary(mode,android.os.SystemClock.elapsedRealtime())}" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
+        if (learning) { status?.text = "FARM $mode | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | missed boosts: $missedBoosts\n${ledger.summary(mode,android.os.SystemClock.elapsedRealtime())}" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
