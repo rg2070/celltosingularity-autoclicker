@@ -41,6 +41,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             val lp = target.layoutParams as? WindowManager.LayoutParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    dragging = true
                     downX = event.rawX; downY = event.rawY
                     startX = lp.x; startY = lp.y; moved = false
                     true
@@ -58,15 +59,19 @@ class FarmerAccessibilityService : AccessibilityService() {
                     true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
+                    dragging = false
                     if (!moved && clickOnRelease) v.performClick()
                     true
                 }
-                android.view.MotionEvent.ACTION_CANCEL -> true
+                android.view.MotionEvent.ACTION_CANCEL -> { dragging=false; true }
                 else -> false
             }
         }
     }
 
+    private var dragging = false
+    private var totalFingers = 0L
+    private var weightedFingers = 0L
     private var farm = false
     private var farmBusy = false
     private var farmStep = 0
@@ -172,12 +177,12 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            farm=farming; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
+            farm=farming; totalFingers=0; weightedFingers=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano; nanoPending = false
             claiming = collect
             claimStage = 0; popupFrames = 0; claims = 0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v7 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v8 start collect=$collect active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -389,7 +394,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         starLog("auto_visible",trackX,trackY,"first_ms=$acquiredAt interval_ms=${if(previousSpawn<0) -1 else acquiredAt-previousSpawn}")
                         previousSpawn = acquiredAt
                         if (claiming) {
-                            if (nanoTest && !nanoActive(bitmap) && nanoReady(bitmap)) {
+                            if (nanoTest && !nanoActive(bitmap) && nanoOrange(bitmap)) {
                                 nanoPending=true; nanoPhase=1; nanoAt=System.currentTimeMillis()
                                 claimTap(bitmap,.067f,.754f,"nanobot_tap")
                             } else {
@@ -433,6 +438,17 @@ class FarmerAccessibilityService : AccessibilityService() {
         return white>=4 && orange>=12
     }
 
+    private fun nanoOrange(b: Bitmap): Boolean {
+        var orange=0; var total=0
+        for(i in 0..12) for(j in 0..12) {
+            val c=b.getPixel(((.045f+i*.0035f)*b.width).toInt(),((.738f+j*.0025f)*b.height).toInt())
+            if(Color.red(c)>95 && Color.red(c)>Color.green(c)*1.12 && Color.green(c)>Color.blue(c)*1.12) orange++
+            total++
+        }
+        starLog("nano_icon",.067f,.754f,"orange=$orange samples=$total active=${nanoActive(b)} ready=${nanoReady(b)}")
+        return orange>=20
+    }
+
     private fun nanoReady(b: Bitmap): Boolean {
         // Bright orange ring; active toggle always takes precedence.
         var bright=0
@@ -456,10 +472,14 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(r in 85..155 && g in 50..125 && bl in 115..200 && bl>r+15 && r>g+12) purple++
         }
         if(purple>=8 && nanoPhase==1) {
-            // No exhausted-state reference yet: dismiss rather than risk a paid reset.
             nanoPhase=2
-            starLog("nano_recharge_skipped",.85f,.392f,"availability unverified")
-            claimTap(b,.85f,.392f,"nano_close_popup")
+            claimTap(b,.50f,.60f,"nano_free_recharge")
+            return true
+        }
+        if(nanoPhase==2) {
+            if(purple>=8) return true
+            if(nanoActive(b)) { nanoPhase=3; return false }
+            if(nanoOrange(b)) { nanoPhase=3; claimTap(b,.067f,.754f,"nano_activate_after_recharge"); return true }
             return true
         }
         return false
@@ -477,7 +497,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
                 val allowed=System.currentTimeMillis()-observationStart>=18000 && claimStage==0 && !nanoPending && streak==0
-                if(!allowed || farmBusy) { handler.postDelayed(this,10L); return }
+                if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(55)
                 val count=fingers[(step/7)%4]
                 val interval=intervals[step%7]
@@ -488,17 +508,20 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val builder=android.accessibilityservice.GestureDescription.Builder()
                 for(i in 0 until count) {
                     val x=points[i].first*dm.widthPixels; val y=points[i].second*dm.heightPixels
-                    if(panel!=null && x>=pos[0] && x<pos[0]+panel!!.width && y>=pos[1] && y<pos[1]+panel!!.height) { pauseAutomation(); return }
+                    if(panel!=null && x>=pos[0] && x<pos[0]+panel!!.width && y>=pos[1] && y<pos[1]+panel!!.height) continue
                     val path=android.graphics.Path().apply { moveTo(x,y) }
                     builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,if(stagger) i*3L else 0L,1L))
                 }
+                val gesture=try { builder.build() } catch (_: IllegalStateException) { handler.postDelayed(this,100L); return }
+                val actual=gesture.strokeCount
                 farmBusy=true
-                val accepted=dispatchGesture(builder.build(),object: GestureResultCallback() {
+                val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
                     private fun finish(ok:Boolean) {
                         if(generation!=captureGeneration) return
                         farmBusy=false
+                        if(ok) { totalFingers+=actual; weightedFingers+=actual*(if(boosted) 30L else 1L) }
                         if(!boosted && claimStage==0 && !nanoPending) {
-                            if(ok) farmDone+=count else farmFailed++
+                            if(ok) farmDone+=actual else farmFailed++
                             farmTime+=android.os.SystemClock.uptimeMillis()-now
                             if(farmStart==0L) farmStart=now
                             if(farmTime>=3000L) {
@@ -640,7 +663,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | x30 weighted: $weightedFingers" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
