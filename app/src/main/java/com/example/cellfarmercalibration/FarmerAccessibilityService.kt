@@ -69,6 +69,10 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val resourceReader by lazy { ResourceReader() }
+    private val ledger = ResourceLedger()
+    private var resourceEpoch = 0
+    private var resourceBoost = false
     private var dragging = false
     private var totalFingers = 0L
     private var boostRequested = false
@@ -168,7 +172,9 @@ class FarmerAccessibilityService : AccessibilityService() {
         button("SCAN") { if (running) pauseAutomation() else startCalibration(false, true) }
         button("E / I: $mode") {
             // Idea-mode tapping remains disabled until a safe, non-generator click zone is calibrated.
+            if(running) pauseAutomation()
             mode = if (mode == "E") "I" else "E"
+            resourceEpoch++; ledger.invalidate()
             refreshStatus()
         }
         button("MINIMISE") { minimizeOverlay() }
@@ -180,6 +186,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
+            ledger.reset(); resourceEpoch++; resourceBoost=false
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano; nanoPending = false
             claiming = collect
@@ -289,7 +296,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                                         try {
                                             val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
                                             try {
-                                                if (bitmap != null) { if (learning) learnFrame(bitmap) else detectCandidate(bitmap) }
+                                                if (bitmap != null) { if (learning) { learnFrame(bitmap); if(running && claimStage==0 && !nanoPending && streak==0 && gameIsActive()) readResources(bitmap) } else detectCandidate(bitmap) }
                                             } finally { bitmap?.recycle() }
                                         } finally { hardwareBitmap?.recycle() }
                                     }
@@ -319,6 +326,21 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
         }
         handler.postDelayed(detectorLoop!!, 500L)
+    }
+
+    private fun readResources(bitmap: Bitmap) {
+        val boosted=System.currentTimeMillis()<boostUntil
+        if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
+        val epoch=resourceEpoch; val generation=captureGeneration; val capturedMode=mode
+        val pos=IntArray(2); panel?.getLocationOnScreen(pos)
+        val rect=panel?.let { android.graphics.Rect(pos[0],pos[1],pos[0]+it.width,pos[1]+it.height) }
+        resourceReader.scan(bitmap,rect) { readings ->
+            if(running && generation==captureGeneration && epoch==resourceEpoch && claimStage==0 && !nanoPending && capturedMode==mode) {
+                val accepted=ledger.accept(mode,readings,android.os.SystemClock.elapsedRealtime())
+                if(accepted.isNotEmpty()) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
+                refreshStatus()
+            }
+        }
     }
 
     private fun starLog(event: String, x: Float, y: Float, detail: String) {
@@ -502,6 +524,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(!gameIsActive() || mode!="E") { pauseAutomation(); return }
                 val now=android.os.SystemClock.uptimeMillis()
                 val boosted=System.currentTimeMillis()<boostUntil
+                if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
                 val allowed=System.currentTimeMillis()-observationStart>=18000 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
@@ -526,7 +549,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                     private fun finish(ok:Boolean) {
                         if(generation!=captureGeneration) return
                         farmBusy=false
-                        if(ok) { totalFingers+=actual }
+                        if(ok) { totalFingers+=actual; ledger.taps(mode,actual,android.os.SystemClock.elapsedRealtime()) }
                         if(!boosted && claimStage==0 && !nanoPending) {
                             if(ok) farmDone+=actual else farmFailed++
                             val end=android.os.SystemClock.uptimeMillis()
@@ -619,7 +642,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             2 -> { boostUntil=now+15000L; claimStage=3; claimTap(bitmap,.50f,.535f,"reward_ok_tap") }
             3 -> {
                 claims++; starLog("claim_sequence_finished",-1f,-1f,"dialogs no longer matched count=$claims")
-                claimStage=0; trackX=-1f; trackY=-1f; streak=0; misses=0; vx=0f; vy=0f
+                resourceEpoch++; ledger.invalidate(); claimStage=0; trackX=-1f; trackY=-1f; streak=0; misses=0; vx=0f; vy=0f
             }
         }
         refreshStatus()
@@ -684,7 +707,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshStatus() {
-        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | missed boosts: $missedBoosts" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
+        if (learning) { status?.text = "STAR LEARNING | ${(System.currentTimeMillis()-observationStart)/1000}s\n${if (streak>=6) "Tracking star #$autoCount" else "Automatic search | stars: $autoCount"}\n${if(farm) "Farm trial $farmStep | claims $claims\nCompleted fingers: $totalFingers | missed boosts: $missedBoosts\n${ledger.summary(mode,android.os.SystemClock.elapsedRealtime())}" else if(claiming) "Claim test | stage $claimStage | finished $claims" else "Taps disabled"}"; return }
         status?.text = "CELL FARMER  •  CALIBRATION\n${if (running) "OBSERVING" else "PAUSED"} | Mode: $mode\nGarden click: ${clickIntervalMs}ms (seed)\nStar candidates: $spawnCount | Timing: learning\nRewards: NEVER CLAIMED"
     }
 
