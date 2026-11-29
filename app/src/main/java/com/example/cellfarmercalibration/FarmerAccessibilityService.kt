@@ -367,11 +367,28 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(hits.any { kotlin.math.abs(it.first-x)>.09f || kotlin.math.abs(it.second-y)>.07f }) { goldStreak=0; return }
         val distance=kotlin.math.abs(x-goldX)+kotlin.math.abs(y-goldY)
         goldStreak=if(distance in .003f.. .15f) goldStreak+1 else 0
+        val dx=x-goldX; val dy=y-goldY
         goldX=x; goldY=y
         val now=System.currentTimeMillis()
         if(goldStreak>=3 && now-goldLast>3000L) {
             goldLast=now
             starLog("gold_candidate",x,y,"pixels=${hits.size} streak=$goldStreak")
+            val tx=x+dx*.5f; val ty=y+dy*.5f
+            if(!farmBusy && !dragging && gameIsActive() && tx in .16f.. .82f && ty in .30f.. .78f) {
+                val px=tx*b.width; val py=ty*b.height
+                if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }!=true) {
+                    val path=android.graphics.Path().apply { moveTo(px,py) }
+                    val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0L,45L)).build()
+                    farmBusy=true
+                    val generation=captureGeneration
+                    val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
+                        override fun onCompleted(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { farmBusy=false; starLog("gold_tap_completed",tx,ty,"reward not yet verified") } }
+                        override fun onCancelled(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { farmBusy=false; starLog("gold_tap_cancelled",tx,ty,"") } }
+                    },handler)
+                    if(!accepted) farmBusy=false
+                    starLog("gold_tap",tx,ty,"accepted=$accepted")
+                }
+            }
         }
     }
 
