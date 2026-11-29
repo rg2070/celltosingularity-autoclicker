@@ -354,7 +354,14 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val c=bitmap.getPixel(((.895f+x*.005f)*bitmap.width).toInt(),((.80f+y*.005f)*bitmap.height).toInt())
                 if(Color.blue(c)>150 && Color.green(c)>140 && Color.blue(c)>Color.red(c)+25) selected++
             }
-            if(selected<8) { starLog("ideas_pause",-1f,-1f,"tree selection not verified"); pauseAutomation(); return }
+            if(selected<8) {
+                val pos=IntArray(2); panel?.getLocationOnScreen(pos)
+                val covered=panel?.let { pos[0]<bitmap.width*.975f && pos[0]+it.width>bitmap.width*.895f && pos[1]<bitmap.height*.88f && pos[1]+it.height>bitmap.height*.80f } ?: false
+                starLog("ideas_pause",-1f,-1f,"tree selection not verified pixels=$selected overlay_covers_icon=$covered")
+                pauseAutomation()
+                status?.text=if(covered) "Move overlay above tree icon, then FARM TEST" else "Ideas screen obscured. Check for reward window, then FARM TEST"
+                return
+            }
             frames++; return
         }
         if (claiming) {
