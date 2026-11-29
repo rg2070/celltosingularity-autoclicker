@@ -15,7 +15,7 @@ object Diagnostics {
     @Synchronized fun log(context: android.content.Context, message: String) {
         try {
             val f = java.io.File(context.filesDir, "diagnostics.txt")
-            if (f.length() > 200000) f.writeText("")
+            // Keep full diagnostics; export directly to a document.
             f.appendText("${java.util.Date()} $message\n")
         } catch (_: Exception) {}
     }
@@ -36,6 +36,56 @@ object Diagnostics {
 }
 
 class MainActivity : Activity() {
+    private var exportName="star-learning.csv"
+    private fun exportFile(name:String) {
+        exportName=name
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type=if(name.endsWith(".csv")) "text/csv" else "text/plain"
+            putExtra(Intent.EXTRA_TITLE,"CellFarmer-"+name)
+        },81)
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=81 || resultCode!=RESULT_OK) return
+        val uri=data?.data ?: return
+        val name=exportName
+        Thread {
+            try {
+                val source=java.io.File(filesDir,name)
+                val size=source.length()
+                var rows=0L
+                var bytes=0L
+                contentResolver.openOutputStream(uri,"wt")!!.use { out ->
+                    source.inputStream().use { input ->
+                        val buffer=ByteArray(32768)
+                        while(bytes<size) {
+                            val n=input.read(buffer,0,minOf(buffer.size.toLong(),size-bytes).toInt())
+                            if(n<0) break
+                            for(i in 0 until n) if(buffer[i]==10.toByte()) rows++
+                            out.write(buffer,0,n); bytes+=n
+                        }
+                    }
+                }
+                check(bytes==size)
+                Diagnostics.log(this,"Export $name bytes=$bytes lines=$rows")
+                runOnUiThread { android.widget.Toast.makeText(this,"Exported $bytes bytes / $rows lines",android.widget.Toast.LENGTH_LONG).show() }
+            } catch(e:Exception) {
+                Diagnostics.log(this,"Export failed: "+e)
+                runOnUiThread { android.widget.Toast.makeText(this,"Export failed: "+e.message,android.widget.Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+    private fun copyLimited(label:String,data:String) {
+        if(data.length>80000) {
+            android.widget.Toast.makeText(this,"Too large for safe clipboard copy. Use file export.",android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText(label,data))
+            android.widget.Toast.makeText(this,"Copied",android.widget.Toast.LENGTH_SHORT).show()
+        } catch(e:Exception) { android.widget.Toast.makeText(this,"Copy failed; use file export",android.widget.Toast.LENGTH_LONG).show() }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Diagnostics.install(this)
@@ -60,17 +110,18 @@ class MainActivity : Activity() {
                 }
             }
         }, LinearLayout.LayoutParams(-1,-2))
+        for((label,name) in listOf("Export current session CSV" to "star-learning.csv","Export historical sessions" to "star-history.csv","Export diagnostics text" to "diagnostics.txt")) {
+            layout.addView(Button(this).apply { text=label; setOnClickListener { exportFile(name) } })
+        }
         layout.addView(Button(this).apply {
             text = "Copy star calibration"
             setOnClickListener {
                 val data = try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." }
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Star calibration", data))
-                android.widget.Toast.makeText(this@MainActivity, "Calibration copied", android.widget.Toast.LENGTH_SHORT).show()
+                copyLimited("Star calibration",data)
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Resource Calibration v10\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select FARM TEST for multitouch and reward calibration."
+            text = "Cell Farmer — Resource Calibration v12-switch8\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select FARM TEST for multitouch and reward calibration."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
@@ -88,18 +139,14 @@ class MainActivity : Activity() {
         layout.addView(Button(this).apply {
             text = "Copy diagnostics"
             setOnClickListener {
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer diagnostics", Diagnostics.read(this@MainActivity) + "\n--- STAR CALIBRATION ---\n" + (try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." })))
-                android.widget.Toast.makeText(this@MainActivity, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+                copyLimited("CellFarmer diagnostics", Diagnostics.read(this@MainActivity) + "\n--- STAR CALIBRATION ---\n" + (try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." }))
             }
         })
         layout.addView(Button(this).apply {
             text = "Copy historical sessions"
             setOnClickListener {
                 val data = listOf("star-history.csv","star-learning.csv").joinToString("\n") { name -> try { java.io.File(filesDir,name).readText() } catch (_:Exception) { "" } }
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("CellFarmer history",data))
-                android.widget.Toast.makeText(this@MainActivity,"History copied",android.widget.Toast.LENGTH_SHORT).show()
+                copyLimited("CellFarmer history",data)
             }
         })
         layout.addView(Button(this).apply {
