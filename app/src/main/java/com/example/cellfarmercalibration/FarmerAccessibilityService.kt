@@ -193,7 +193,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v11-gold2 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v11-gold3 start mode=$mode collect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -393,6 +393,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         val mask=BooleanArray(cols*rows)
         for(y in 48..190) for(x in 1..117) {
             if(x>105 && y>80) continue
+            // Reject the ordinary Ideas particle plume above the farming points.
+            if(x in 28..65 && y in 65..139) continue
             if(x<15 && y>145) continue
             val px=x*b.width/cols; val py=y*b.height/rows
             if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) continue
@@ -421,7 +423,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val now=System.currentTimeMillis()
         val best=if(goldStreak>0) candidates.filter {
             val d=kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY)
-            d in .003f.. .15f
+            d in .012f.. .15f && kotlin.math.abs(it.first-goldX)>=.008f
         }.minByOrNull { kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY) }
         else null
         val chosen=best ?: candidates.maxByOrNull { it.third }
@@ -429,7 +431,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val dx=chosen.first-goldX; val dy=chosen.second-goldY
         goldX=chosen.first; goldY=chosen.second
         goldStreak=if(best!=null) goldStreak+1 else 1
-        if(goldStreak==2 && now-goldLast>1800L) goldHoldUntil=now+900L
+        if(goldStreak>=2 && now-goldLast>1800L) goldHoldUntil=now+450L
         if(goldStreak<3 || now-goldLast<1800L) return
         val tx=goldX+dx*.35f; val ty=goldY+dy*.35f
         starLog("gold_candidate",goldX,goldY,"cells=${chosen.third} streak=$goldStreak busy=$farmBusy")
@@ -636,8 +638,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun scheduleFarm() {
         val generation=captureGeneration
         val points=listOf(.38f to .48f,.44f to .53f,.33f to .52f,.42f to .44f,.48f to .49f,.31f to .46f,.36f to .56f,.46f to .57f,.49f to .43f,.40f to .59f)
-        val intervals=listOf(50L,20L,10L)
-        val fingers=listOf(1,5,10).filter { it<=android.accessibilityservice.GestureDescription.getMaxStrokeCount() }
+        val intervals=listOf(40L)
+        val fingers=listOf(5).filter { it<=android.accessibilityservice.GestureDescription.getMaxStrokeCount() }
         val half=fingers.size*intervals.size
         tapLoop=object: Runnable {
             override fun run() {
@@ -651,12 +653,12 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(!allowed || farmBusy || dragging) { handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
                 val probe=false
-                val isolated=(now%1500L)<100L
+                val isolated=false
                 val count=if(probe) 1 else fingers[(step/intervals.size)%fingers.size]
                 val interval=if(probe) 700L else intervals[step%intervals.size]
                 val stagger=false
                 if(probe) lastTrialTick=0
-                val duration=if(stagger) count*3L else 1L
+                val duration=if(stagger) count*3L else 12L
                 val dm=resources.displayMetrics
                 val pos=IntArray(2); panel?.getLocationOnScreen(pos)
                 val builder=android.accessibilityservice.GestureDescription.Builder()
@@ -665,7 +667,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                     val x=point.first*dm.widthPixels; val y=point.second*dm.heightPixels
                     if(panel!=null && x>=pos[0] && x<pos[0]+panel!!.width && y>=pos[1] && y<pos[1]+panel!!.height) continue
                     val path=android.graphics.Path().apply { moveTo(x,y) }
-                    builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,if(stagger) i*3L else 0L,1L))
+                    builder.addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,if(stagger) i*3L else 0L,duration))
                 }
                 val gesture=try { builder.build() } catch (_: IllegalStateException) { handler.postDelayed(this,100L); return }
                 val actual=gesture.strokeCount
