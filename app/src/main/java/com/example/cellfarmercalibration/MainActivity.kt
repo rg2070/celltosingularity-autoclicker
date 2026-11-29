@@ -45,6 +45,22 @@ class MainActivity : Activity() {
             setPadding(28, 36, 28, 36)
         }
         layout.addView(Button(this).apply {
+            text = "START"
+            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF237A45.toInt())
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 20f
+            setOnClickListener {
+                val service = FarmerAccessibilityService.instance
+                if (service != null) {
+                    service.showOverlay()
+                    moveTaskToBack(true)
+                } else {
+                    android.widget.Toast.makeText(this@MainActivity,"Enable Cell Farmer accessibility service first",android.widget.Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+        }, LinearLayout.LayoutParams(-1,-2))
+        layout.addView(Button(this).apply {
             text = "Copy star calibration"
             setOnClickListener {
                 val data = try { java.io.File(filesDir, "star-learning.csv").readText() } catch (_: Exception) { "No star calibration recorded." }
@@ -54,7 +70,7 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Star Learning v5.2\n\n1. Grant overlay permission.\n2. Enable the accessibility service.\n3. Open Cell to Singularity and return here to start the floating panel.\n\nCalibration starts PAUSED. The first-run observer does not claim or dismiss shooting-star rewards."
+            text = "Cell Farmer — Star Learning v6\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select NANO TEST for the nanobot and reward test."
             textSize = 17f
         })
         layout.addView(Button(this).apply {
@@ -68,17 +84,7 @@ class MainActivity : Activity() {
             text = "Open accessibility settings"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
-        layout.addView(Button(this).apply {
-            text = "Start / show overlay"
-            setOnClickListener {
-                if (Settings.canDrawOverlays(this@MainActivity)) {
-                    FarmerAccessibilityService.instance?.showOverlay()
-                } else {
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")))
-                }
-            }
-        })
+
         layout.addView(Button(this).apply {
             text = "Copy diagnostics"
             setOnClickListener {
