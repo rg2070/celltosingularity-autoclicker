@@ -13,7 +13,7 @@ class ResourceReader {
     private var last=0L
     private val number=Regex("""(?<![\d.])(\d{1,3}(?:[.,]\d{1,5})?)\s*[Ee]\s*([+-]?\d{1,5})(?!\d)""")
     data class Reading(val kind:String,val value:BigDecimal)
-    fun scan(frame:Bitmap,overlay:Rect?,callback:(List<Reading>)->Unit) {
+    fun scan(frame:Bitmap,overlay:Rect?,mode:String,callback:(List<Reading>)->Unit) {
         val now=android.os.SystemClock.elapsedRealtime()
         if(busy || now-last<1400L) return
         last=now
@@ -31,6 +31,10 @@ class ResourceReader {
                         val raw=line.text
                         val rate=Regex("""/\s*[sS]""").containsMatchIn(raw)
                         val kind=when {
+                            mode=="O" && y in .095f.. .125f && rate && x in .28f.. .60f -> "O:passive"
+                            mode=="O" && y in .075f.. .098f && !rate && x in .28f.. .60f -> "O:balance"
+                            mode=="O" && y in .28f.. .72f && x in .20f.. .90f && !rate -> "tap"
+                            mode=="O" -> continue
                             y in .095f.. .125f && rate && x in .28f.. .56f -> "E:passive"
                             y in .095f.. .125f && rate && x in .57f.. .85f -> "I:passive"
                             y in .075f.. .098f && !rate && x in .28f.. .56f -> "E:balance"
@@ -104,6 +108,7 @@ class ResourceLedger {
     }
     fun summary(mode:String,now:Long):String {
         fun fmt(v:BigDecimal?)=v?.round(MathContext(4))?.toEngineeringString() ?: "?"
+        if(mode=="O") return "Other tap "+fmt(get(mode,"tap",now))+"\nProduction "+fmt(get(mode,"passive",now))+"/s\nBalance "+fmt(get(mode,"balance",now))
         return mode+" tap "+fmt(get(mode,"tap",now))+"\nIdle E "+fmt(get("E","passive",now))+"/s | I "+fmt(get("I","passive",now))+"/s\nExpected extra (touch-based) "+fmt(totals[mode])+" | unpriced "+(missing[mode]?:0L)
     }
 }
