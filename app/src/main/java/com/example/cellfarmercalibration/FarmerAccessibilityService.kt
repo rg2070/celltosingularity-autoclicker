@@ -151,7 +151,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch11 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch11b start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -313,17 +313,18 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(mode!="O" || calibrationIndex>=patterns.size) return
         if(goldPending || quantumFrames>0 || dragging || now-otherHudAt>5000L || System.currentTimeMillis()<goldHoldUntil) { resetCalibrationTrial(); return }
         val balance=readings.filter { it.kind=="O:balance" }.singleOrNull()?.value ?: return
-        val rate=readings.filter { it.kind=="O:passive" }.singleOrNull()?.value ?: return
+        val observedRate=readings.filter { it.kind=="O:passive" }.singleOrNull()?.value
+        val rate=observedRate ?: if(calibrationPhase==0 && calibrationBalance?.compareTo(balance)==0 && calibrationAt>0L && now-calibrationAt>=5000L) java.math.BigDecimal.ZERO else if(calibrationPhase==1) calibrationIdle ?: return else if(calibrationPhase==2 && calibrationEnd?.compareTo(balance)==0 && now-calibrationEndAt>=5000L) java.math.BigDecimal.ZERO else { if(calibrationPhase==0 && (calibrationBalance?.compareTo(balance)!=0 || calibrationAt==0L)) { calibrationBalance=balance; calibrationAt=now }; return }
         val tap=readings.filter { it.kind=="tap" }.map { it.value }.minOrNull()
         if(calibrationPhase==0) {
             if(farmBusy) return
-            if(calibrationAt==0L) { calibrationAt=now; return }
+            if(calibrationAt==0L) { calibrationAt=now; calibrationBalance=balance; return }
             if(now-calibrationAt<5000L) return
             calibrationBalance=balance; calibrationIdle=rate; calibrationStrokes=totalFingers; calibrationAt=now; calibrationPhase=1
             starLog("efficiency_start",-1f,-1f,"pattern=${patterns[calibrationIndex]} balance=$balance idle=$rate")
         } else if(calibrationPhase==1) {
             if(tap!=null) calibrationTap=tap
-            if(now-calibrationAt<30000L || farmBusy) return
+            if(now-calibrationAt<30000L) return
             calibrationEnd=balance; calibrationEndAt=now; calibrationEndStrokes=totalFingers; calibrationPhase=2
         } else {
             if(now-calibrationEndAt<5000L || farmBusy) return
