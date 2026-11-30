@@ -43,6 +43,13 @@ class ResourceReader {
                             else -> continue
                         }
                         val matches=number.findAll(raw).toList()
+                        if(matches.isEmpty() && mode=="O") {
+                            val plain=raw.trim().replace(Regex("""/\s*[sS].*$"""),"").trim().replace(Regex("""^[↑+\s]+"""),"")
+                            if(!Regex("""(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?""").matches(plain)) continue
+                            val value=plain.replace(",","").toBigDecimalOrNull() ?: continue
+                            if(value.signum()>0 || kind=="O:passive" || kind=="O:balance") readings.add(Reading(kind,value))
+                            continue
+                        }
                         if(matches.size!=1) continue
                         val m=matches[0]
                         val mantissa=m.groupValues[1].replace(',','.').toBigDecimalOrNull() ?: continue
@@ -85,13 +92,13 @@ class ResourceLedger {
             }
             val key=if(kind.contains(":")) kind else mode+":"+kind
             val previous=samples[key]
-            if(previous!=null && kind.endsWith(":balance")) {
+            if(previous!=null && previous.value.signum()>0 && kind.endsWith(":balance") && mode!="O") {
                 val ratio=v.divide(previous.value,mc)
                 if(ratio<BigDecimal("0.95") || ratio>BigDecimal("2")) continue
             }
             val old=candidates[key]
             candidates[key]=Sample(v,now)
-            if(old!=null && now-old.at<=6000 && old.value.compareTo(v)==0) {
+            if((mode=="O" && kind=="O:balance") || (old!=null && now-old.at<=6000 && old.value.compareTo(v)==0)) {
                 samples[key]=Sample(v,now)
                 accepted.add(key+"="+v.toEngineeringString())
             }
