@@ -144,14 +144,14 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            recoveryAt=0L; recoveryReason=""; switchEnabled=farming; initialScreenPending=farming; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
+            recoveryAt=0L; recoveryReason=""; switchEnabled=farming; initialScreenPending=farming; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldPending=false; goldFrameAt=0L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
             ledger.reset(); resourceEpoch++; resourceBoost=false
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano && mode=="E"; nanoPending = false
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch9c start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch9d start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -257,6 +257,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                                 val hw: HardwareBuffer = result.hardwareBuffer
                                 try {
                                     if (running && generation == captureGeneration) {
+                                        frameCapturedAt=result.timestamp
                                         val hardwareBitmap = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
                                         try {
                                             val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
@@ -388,6 +389,9 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var goldHoldUntil=0L
     private var goldDx=0f
     private var goldDy=0f
+    private var goldFrameAt=0L
+    private var frameCapturedAt=0L
+    private var goldPending=false
     private fun observeGold(b: Bitmap) {
         val pos=IntArray(2); panel?.getLocationOnScreen(pos)
         val cols=120; val rows=220
@@ -448,7 +452,9 @@ class FarmerAccessibilityService : AccessibilityService() {
         }.minByOrNull { kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY) }
         else null
         val chosen=best ?: candidates.maxByOrNull { it.third }
-        if(chosen==null) { goldStreak=0; return }
+        if(chosen==null) { goldStreak=0; goldFrameAt=0L; return }
+        val dt=(frameCapturedAt-goldFrameAt).coerceIn(100L,1000L)
+        goldFrameAt=frameCapturedAt
         val dx=chosen.first-goldX; val dy=chosen.second-goldY
         goldX=chosen.first; goldY=chosen.second
         goldDx=dx; goldDy=dy
@@ -457,23 +463,49 @@ class FarmerAccessibilityService : AccessibilityService() {
         val required=if(edgeTrack) 3 else 4
         if(goldStreak>=required-1 && now-goldLast>1800L) goldHoldUntil=now+450L
         if(goldStreak<required || now-goldLast<1800L) return
-        val tx=goldX+dx*.35f; val ty=goldY+dy*.35f
-        starLog("gold_candidate",goldX,goldY,"cells=${chosen.third} streak=$goldStreak busy=$farmBusy")
-        if(farmBusy || dragging || !gameIsActive()) { starLog("gold_blocked",tx,ty,"busy=$farmBusy dragging=$dragging"); return }
-        if(tx !in .015f.. .875f || ty !in .22f.. .79f || (tx<.13f && ty>.66f)) { starLog("gold_blocked",tx,ty,"outside safe target region"); return }
-        val px=tx*b.width; val py=ty*b.height
-        if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) return
-        val path=android.graphics.Path().apply { moveTo(px,py) }
-        val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0L,45L)).build()
-        farmBusy=true
+        if(goldPending) return
+        val seenAt=frameCapturedAt
+        val sx=goldX; val sy=goldY
+        val width=b.width; val height=b.height
         val generation=captureGeneration
-        val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
-            override fun onCompleted(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { farmBusy=false; starLog("gold_tap_completed",tx,ty,"reward not yet verified") } }
-            override fun onCancelled(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { farmBusy=false; starLog("gold_tap_cancelled",tx,ty,"") } }
-        },handler)
-        if(accepted) { goldLast=now; goldHoldUntil=now+1100L; goldStreak=0 } else farmBusy=false
-        starLog("gold_tap",tx,ty,"accepted=$accepted")
+        val deadline=android.os.SystemClock.uptimeMillis()+180L
+        goldPending=true; goldHoldUntil=now+1400L
+        starLog("gold_candidate",sx,sy,"cells=${chosen.third} streak=$goldStreak busy=$farmBusy frame_dt=$dt dx=$dx dy=$dy")
+        val attempt=object:Runnable {
+            override fun run() {
+                if(generation!=captureGeneration || !running) return
+                fun abandon(reason:String) {
+                    goldPending=false; goldStreak=0; goldLast=System.currentTimeMillis(); goldHoldUntil=goldLast+150L
+                    starLog("gold_blocked",sx,sy,reason)
+                }
+                if(mode!="I" || recoveryAt>0L || dragging || !gameIsActive() || switchTarget.isNotEmpty() || claimStage!=0 || quantumFrames>0) { abandon("screen or interaction changed"); return }
+                if(farmBusy) {
+                    if(android.os.SystemClock.uptimeMillis()<deadline) handler.postDelayed(this,8L) else abandon("gesture drain timeout")
+                    return
+                }
+                val age=(android.os.SystemClock.uptimeMillis()-seenAt).coerceAtLeast(0L)
+                if(age>450L) { abandon("stale frame age=$age"); return }
+                val lead=((age+35L).toFloat()/dt).coerceIn(0f,1.25f)
+                val tx=sx+dx*lead; val ty=sy+dy*lead
+                if(tx !in .015f.. .875f || ty !in .22f.. .79f || (tx<.13f && ty>.66f)) { abandon("outside safe target region x=$tx y=$ty"); return }
+                val px=tx*width; val py=ty*height
+                val p=IntArray(2); panel?.getLocationOnScreen(p)
+                if(panel?.let { px>=p[0] && px<p[0]+it.width && py>=p[1] && py<p[1]+it.height }==true) { abandon("overlay blocks target"); return }
+                val path=android.graphics.Path().apply { moveTo(px,py) }
+                val gesture=android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0L,45L)).build()
+                farmBusy=true
+                val accepted=dispatchGesture(gesture,object: GestureResultCallback() {
+                    override fun onCompleted(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { farmBusy=false; starLog("gold_tap_completed",tx,ty,"reward not yet verified") } }
+                    override fun onCancelled(g: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { farmBusy=false; starLog("gold_tap_cancelled",tx,ty,"") } }
+                },handler)
+                goldPending=false; goldLast=System.currentTimeMillis(); goldHoldUntil=goldLast+1100L; goldStreak=0
+                if(!accepted) farmBusy=false
+                starLog("gold_tap",tx,ty,"accepted=$accepted age_ms=$age lead=$lead frame_dt=$dt")
+            }
+        }
+        handler.post(attempt)
     }
+
 
     private var objective="E"
     private var initialScreenPending=false
@@ -515,7 +547,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             return true
         }
         val target=if(mode=="E" && nextIdeas>0L && now>=nextIdeas) "I" else if(mode=="I" && nextGarden>0L && now>=nextGarden) "E" else return false
-        if(claimStage!=0 || nanoPending || quantumFrames>0 || streak>0 || dragging) return false
+        if(claimStage!=0 || nanoPending || quantumFrames>0 || streak>0 || dragging || goldPending || now<goldHoldUntil) return false
         if(farmBusy) return false
         if(!gameIsActive() || !selectedScreen(b,mode)) { suspendForRecovery("switch source not verified"); return true }
         val x=.94f; val y=if(target=="I") .827f else .758f
@@ -761,7 +793,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(farmDue>0L) schedulerDelayMax=maxOf(schedulerDelayMax,now-farmDue)
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-                val allowed=recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
+                val allowed=!goldPending && recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { farmDue=android.os.SystemClock.uptimeMillis()+10L; handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
