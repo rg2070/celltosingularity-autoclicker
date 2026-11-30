@@ -151,7 +151,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch9d start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch9e start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -397,8 +397,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         val cols=120; val rows=220
         val mask=BooleanArray(cols*rows)
         val yellow=BooleanArray(cols*rows)
-        for(y in 48..190) for(x in 1..117) {
-            if(x>105 && y>80) continue
+        for(y in 38..198) for(x in 1..112) {
+            if(x>110 && y>80) continue
             if(x<15 && y>145) continue
             val px=x*b.width/cols; val py=y*b.height/rows
             if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) continue
@@ -487,7 +487,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(age>450L) { abandon("stale frame age=$age"); return }
                 val lead=((age+35L).toFloat()/dt).coerceIn(0f,1.25f)
                 val tx=sx+dx*lead; val ty=sy+dy*lead
-                if(tx !in .015f.. .875f || ty !in .22f.. .79f || (tx<.13f && ty>.66f)) { abandon("outside safe target region x=$tx y=$ty"); return }
+                if(tx !in .015f.. .875f || ty !in .20f.. .845f || (tx<.13f && ty>.66f)) { abandon("outside safe target region x=$tx y=$ty"); return }
                 val px=tx*width; val py=ty*height
                 val p=IntArray(2); panel?.getLocationOnScreen(p)
                 if(panel?.let { px>=p[0] && px<p[0]+it.width && py>=p[1] && py<p[1]+it.height }==true) { abandon("overlay blocks target"); return }
