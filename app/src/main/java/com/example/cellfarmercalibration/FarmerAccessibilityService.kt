@@ -144,14 +144,14 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            recoveryAt=0L; recoveryReason=""; otherHudAt=0L; calibrationIndex=0; bestPattern=0; bestRate=0.0; bestError=0.0; resetCalibrationTrial(); if(objective=="O") mode="O"; switchEnabled=farming && objective!="O"; initialScreenPending=farming && objective!="O"; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldPending=false; goldFrameAt=0L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
+            recoveryAt=0L; recoveryReason=""; otherHudAt=0L; calibrationIndex=0; calibrationRetries=0; referenceUnit=null; bestPattern=0; bestRate=0.0; bestError=0.0; resetCalibrationTrial(); if(objective=="O") mode="O"; switchEnabled=farming && objective!="O"; initialScreenPending=farming && objective!="O"; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldPending=false; goldFrameAt=0L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
             ledger.reset(); resourceEpoch++; resourceBoost=false
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano && mode=="E"; nanoPending = false
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch11b start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch11c start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -295,6 +295,9 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private var calibrationIndex=0
+    private var calibrationRetries=0
+    private val tapVotes=mutableMapOf<java.math.BigDecimal,Int>()
+    private var referenceUnit:java.math.BigDecimal?=null
     private var calibrationPhase=0
     private var calibrationAt=0L
     private var calibrationBalance:java.math.BigDecimal?=null
@@ -308,13 +311,13 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var bestRate=0.0
     private var bestError=0.0
     private val patterns=listOf(5 to 40L,1 to 40L,1 to 20L,1 to 10L,5 to 20L,5 to 10L,10 to 40L,10 to 20L,10 to 10L)
-    private fun resetCalibrationTrial() { calibrationPhase=0; calibrationAt=0L; calibrationBalance=null; calibrationIdle=null; calibrationTap=null }
+    private fun resetCalibrationTrial() { calibrationPhase=0; calibrationAt=0L; tapVotes.clear(); calibrationBalance=null; calibrationIdle=null; calibrationTap=null }
     private fun calibrateOther(readings:List<ResourceReader.Reading>, now:Long) {
         if(mode!="O" || calibrationIndex>=patterns.size) return
         if(goldPending || quantumFrames>0 || dragging || now-otherHudAt>5000L || System.currentTimeMillis()<goldHoldUntil) { resetCalibrationTrial(); return }
         val balance=readings.filter { it.kind=="O:balance" }.singleOrNull()?.value ?: return
         val observedRate=readings.filter { it.kind=="O:passive" }.singleOrNull()?.value
-        val rate=observedRate ?: if(calibrationPhase==0 && calibrationBalance?.compareTo(balance)==0 && calibrationAt>0L && now-calibrationAt>=5000L) java.math.BigDecimal.ZERO else if(calibrationPhase==1) calibrationIdle ?: return else if(calibrationPhase==2 && calibrationEnd?.compareTo(balance)==0 && now-calibrationEndAt>=5000L) java.math.BigDecimal.ZERO else { if(calibrationPhase==0 && (calibrationBalance?.compareTo(balance)!=0 || calibrationAt==0L)) { calibrationBalance=balance; calibrationAt=now }; return }
+        val rate=observedRate ?: if(calibrationPhase==0 && calibrationBalance!=null && calibrationAt>0L && now-calibrationAt>=5000L && balance>=calibrationBalance!!) balance.subtract(calibrationBalance!!).divide(java.math.BigDecimal.valueOf((now-calibrationAt)/1000.0),java.math.MathContext.DECIMAL128) else if(calibrationPhase==2 && calibrationEnd!=null && now-calibrationEndAt>=5000L && balance>=calibrationEnd!!) balance.subtract(calibrationEnd!!).divide(java.math.BigDecimal.valueOf((now-calibrationEndAt)/1000.0),java.math.MathContext.DECIMAL128) else if(calibrationPhase==0 && calibrationBalance?.compareTo(balance)==0 && calibrationAt>0L && now-calibrationAt>=5000L) java.math.BigDecimal.ZERO else if(calibrationPhase==1 || calibrationPhase==3) calibrationIdle ?: return else if(calibrationPhase==2 && calibrationEnd?.compareTo(balance)==0 && now-calibrationEndAt>=5000L) java.math.BigDecimal.ZERO else { if(calibrationPhase==0 && (calibrationBalance==null || calibrationAt==0L || balance<calibrationBalance!!)) { calibrationBalance=balance; calibrationAt=now }; return }
         val tap=readings.filter { it.kind=="tap" }.map { it.value }.minOrNull()
         if(calibrationPhase==0) {
             if(farmBusy) return
@@ -323,15 +326,20 @@ class FarmerAccessibilityService : AccessibilityService() {
             calibrationBalance=balance; calibrationIdle=rate; calibrationStrokes=totalFingers; calibrationAt=now; calibrationPhase=1
             starLog("efficiency_start",-1f,-1f,"pattern=${patterns[calibrationIndex]} balance=$balance idle=$rate")
         } else if(calibrationPhase==1) {
-            if(tap!=null) calibrationTap=tap
+            if(tap!=null) { val key=tap.stripTrailingZeros(); tapVotes[key]=(tapVotes[key]?:0)+1 }
             if(now-calibrationAt<30000L) return
+            if(farmBusy) { calibrationPhase=3; return }
+            calibrationEnd=balance; calibrationEndAt=now; calibrationEndStrokes=totalFingers; calibrationPhase=2
+        } else if(calibrationPhase==3) {
+            if(farmBusy) return
             calibrationEnd=balance; calibrationEndAt=now; calibrationEndStrokes=totalFingers; calibrationPhase=2
         } else {
             if(now-calibrationEndAt<5000L || farmBusy) return
             val start=calibrationBalance ?: return
             val end=calibrationEnd ?: return
             val idle=calibrationIdle ?: return
-            val unit=calibrationTap
+            val voted=tapVotes.maxByOrNull { it.value }?.takeIf { it.value>=3 }?.key
+            val unit=referenceUnit ?: voted
             val seconds=(calibrationEndAt-calibrationAt)/1000.0
             val strokes=calibrationEndStrokes-calibrationStrokes
             val passive=(idle.toDouble()+rate.toDouble())/2.0*seconds
@@ -342,7 +350,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             val valid=score.isFinite() && uncertainty.isFinite() && score>uncertainty && score*seconds<=strokes*2.0 && kotlin.math.abs(idle.toDouble()-rate.toDouble())<=idle.toDouble()*.15
             starLog("efficiency_result",-1f,-1f,"pattern=${patterns[calibrationIndex]} strokes=$strokes seconds=$seconds gain=$gain tap=$unit equivalent_taps_s=$score uncertainty=$uncertainty valid=$valid")
             if(valid && ((calibrationIndex==0) || (bestRate>0 && score-uncertainty>bestRate+bestError))) { bestPattern=calibrationIndex; bestRate=score; bestError=uncertainty }
-            calibrationIndex++; resetCalibrationTrial()
+            if(!valid && calibrationRetries<1) { calibrationRetries++; starLog("efficiency_retry",-1f,-1f,"pattern=${patterns[calibrationIndex]}"); resetCalibrationTrial(); return }
+            calibrationRetries=0; calibrationIndex++; resetCalibrationTrial()
             if(calibrationIndex>=patterns.size) starLog("efficiency_selected",-1f,-1f,"pattern=${patterns[bestPattern]} equivalent_taps_s=$bestRate")
         }
     }
