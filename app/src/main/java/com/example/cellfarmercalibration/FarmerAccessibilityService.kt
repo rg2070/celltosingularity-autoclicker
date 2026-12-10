@@ -151,7 +151,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch11c start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch12-stable start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -365,7 +365,6 @@ class FarmerAccessibilityService : AccessibilityService() {
         resourceReader.scan(bitmap,rect,capturedMode) { readings ->
             if(running && generation==captureGeneration && epoch==resourceEpoch && claimStage==0 && !nanoPending && capturedMode==mode) {
                 if(mode=="O" && readings.any { it.kind=="O:balance" }) otherHudAt=android.os.SystemClock.elapsedRealtime()
-                calibrateOther(readings,android.os.SystemClock.elapsedRealtime())
                 val accepted=ledger.accept(mode,readings,android.os.SystemClock.elapsedRealtime())
                 if(accepted.isNotEmpty() && (accepted.any { it.contains(":tap=") } || (System.currentTimeMillis()-observationStart)%10000L<1800L)) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
                 refreshStatus()
@@ -503,7 +502,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         }
                     }
                 val edge=cx<15f || cx>100f || cy<60f || cy>175f
-                if((halo>=8 && Integer.bitCount(sectors)>=2 && (!plume || tail>=16)) || (edge && !plume && halo>=3 && tail>=8))
+                if((halo>=8 && Integer.bitCount(sectors)>=2 && (!plume || tail>=16)) || (!plume && halo>=3 && tail>=8) || (mode=="O" && !plume && tail>=20))
                     candidates.add(Triple(cx/cols,cy/rows,tail))
             }
         }
@@ -513,7 +512,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             val dx=it.first-goldX; val dy=it.second-goldY
             val dot=dx*goldDx+dy*goldDy
             val norm=kotlin.math.sqrt((dx*dx+dy*dy)*(goldDx*goldDx+goldDy*goldDy))
-            d in .009f.. .15f && (goldStreak<2 || (norm>0f && dot>norm*.88f && kotlin.math.abs(dx-goldDx)+kotlin.math.abs(dy-goldDy)<.035f))
+            d in .009f.. .15f && (goldStreak<2 || (norm>0f && dot>norm*.80f && kotlin.math.abs(dx-goldDx)+kotlin.math.abs(dy-goldDy)<.045f))
         }.minByOrNull { kotlin.math.abs(it.first-goldX)+kotlin.math.abs(it.second-goldY) }
         else null
         val chosen=best ?: candidates.maxByOrNull { it.third }
@@ -525,7 +524,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         goldDx=dx; goldDy=dy
         goldStreak=if(best!=null) goldStreak+1 else 1
         val edgeTrack=goldX<.125f || goldX>.833f || goldY<.273f || goldY>.795f
-        val required=if(edgeTrack) 3 else 4
+        val required=3
         if(goldStreak>=required-1 && now-goldLast>1800L) goldHoldUntil=now+450L
         if(goldStreak<required || now-goldLast<1800L) return
         if(goldPending) return
@@ -767,7 +766,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         previousSpawn = acquiredAt
                         if(switchEnabled) { val at=observationStart+acquiredAt; val delta=at-lastStarAt; if(lastStarAt>0L && delta in 145000L..180000L) starPeriod=(starPeriod*3+delta)/4; lastStarAt=at }
                         if (claiming) {
-                            if (nanoTest && nanoOrange(bitmap) && !nanoActive(bitmap)) {
+                            if (nanoTest && (nanoOrange(bitmap) || nanoReady(bitmap)) && !nanoActive(bitmap)) {
                                 nanoPending=true; nanoPhase=1; nanoAt=System.currentTimeMillis()
                                 claimTap(bitmap,.067f,.754f,"nanobot_tap")
                             } else {
@@ -781,7 +780,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f
                     }
                 }
-                if (nanoPending && nanoPhase!=2 && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
+                if (nanoPending && nanoPhase!=2 && streak>=6 && (nanoActive(bitmap) || System.currentTimeMillis()-nanoAt>=1200L)) {
                     nanoPending=false
                     boostRequested=false; claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                     claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
@@ -852,7 +851,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(nanoPhase==2) {
             if(purple>=8) return true
             if(nanoActive(b)) { nanoPhase=3; return false }
-            if(nanoOrange(b)) { nanoPhase=3; claimTap(b,.067f,.754f,"nano_activate_after_recharge"); return true }
+            if(nanoReady(b) || nanoOrange(b)) { nanoPhase=3; nanoAt=System.currentTimeMillis(); claimTap(b,.067f,.754f,"nano_activate_after_recharge"); return true }
             return true
         }
         return false
@@ -872,15 +871,14 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(farmDue>0L) schedulerDelayMax=maxOf(schedulerDelayMax,now-farmDue)
                 val boosted=System.currentTimeMillis()<boostUntil
                 if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-                val allowed=(mode!="O" || (otherHudAt>0L && android.os.SystemClock.elapsedRealtime()-otherHudAt<=8000L && (calibrationIndex>=patterns.size || calibrationPhase==1))) && !goldPending && recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
+                val allowed=(mode!="O" || (otherHudAt>0L && android.os.SystemClock.elapsedRealtime()-otherHudAt<=8000L)) && !goldPending && recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { farmDue=android.os.SystemClock.uptimeMillis()+10L; handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
                 val probe=false
                 val isolated=false
-                val pattern=patterns[if(calibrationIndex<patterns.size) calibrationIndex else bestPattern]
-                val count=if(mode=="O") minOf(pattern.first,android.accessibilityservice.GestureDescription.getMaxStrokeCount()) else if(probe) 1 else fingers[(step/intervals.size)%fingers.size]
-                val interval=if(mode=="O") pattern.second else if(probe) 700L else intervals[step%intervals.size]
+                val count=if(probe) 1 else fingers[(step/intervals.size)%fingers.size]
+                val interval=if(probe) 700L else intervals[step%intervals.size]
                 val stagger=false
                 if(probe) lastTrialTick=0
                 val duration=if(stagger) count*3L else 12L
