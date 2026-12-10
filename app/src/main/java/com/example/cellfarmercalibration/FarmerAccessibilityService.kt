@@ -69,10 +69,6 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val resourceReader by lazy { ResourceReader() }
-    private val ledger = ResourceLedger()
-    private var resourceEpoch = 0
-    private var resourceBoost = false
     private var dragging = false
     private var totalFingers = 0L
     private var boostRequested = false
@@ -144,14 +140,13 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
-            recoveryAt=0L; recoveryReason=""; otherHudAt=0L; calibrationIndex=0; calibrationRetries=0; referenceUnit=null; bestPattern=0; bestRate=0.0; bestError=0.0; resetCalibrationTrial(); if(objective=="O") mode="O"; switchEnabled=farming && objective!="O"; initialScreenPending=farming && objective!="O"; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; lastStarAt=0L; starPeriod=162000L; goldPending=false; goldFrameAt=0L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
-            ledger.reset(); resourceEpoch++; resourceBoost=false
+            recoveryAt=0L; recoveryReason=""; if(objective=="O") mode="O"; switchEnabled=farming && objective!="O"; initialScreenPending=farming && objective!="O"; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; goldPending=false; goldFrameAt=0L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
             farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano && mode=="E"; nanoPending = false
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch12-stable start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch13 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -191,8 +186,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         row.addView(drag,LinearLayout.LayoutParams(dp(40),dp(44))); attachDrag(drag,root)
         modeButton=compactButton(objective) {
             if(running) pauseAutomation()
-            objective=when(objective) { "E" -> "I"; "I" -> "O"; else -> "E" }; mode=objective
-            resourceEpoch++; ledger.invalidate(); refreshStatus()
+            objective=when(objective) { "E" -> "I"; "I" -> "O"; else -> "E" }; mode=objective; if(objective=="O") { lastStarAt=0L; starPeriod=162000L }
+            refreshStatus()
         }
         row.addView(modeButton,LinearLayout.LayoutParams(dp(34),dp(44)))
         playButton=compactButton("▶") { toggleFarm() }
@@ -262,7 +257,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                                         try {
                                             val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
                                             try {
-                                                if (bitmap != null) { if (learning) { learnFrame(bitmap); if(running && recoveryAt==0L && claimStage==0 && !nanoPending && streak==0 && gameIsActive()) readResources(bitmap) } else detectCandidate(bitmap) }
+                                                if (bitmap != null) { if (learning) { learnFrame(bitmap);  } else detectCandidate(bitmap) }
                                             } finally { bitmap?.recycle() }
                                         } finally { hardwareBitmap?.recycle() }
                                     }
@@ -292,84 +287,6 @@ class FarmerAccessibilityService : AccessibilityService() {
             }
         }
         handler.postDelayed(detectorLoop!!, 500L)
-    }
-
-    private var calibrationIndex=0
-    private var calibrationRetries=0
-    private val tapVotes=mutableMapOf<java.math.BigDecimal,Int>()
-    private var referenceUnit:java.math.BigDecimal?=null
-    private var calibrationPhase=0
-    private var calibrationAt=0L
-    private var calibrationBalance:java.math.BigDecimal?=null
-    private var calibrationIdle:java.math.BigDecimal?=null
-    private var calibrationTap:java.math.BigDecimal?=null
-    private var calibrationStrokes=0L
-    private var calibrationEnd:java.math.BigDecimal?=null
-    private var calibrationEndAt=0L
-    private var calibrationEndStrokes=0L
-    private var bestPattern=0
-    private var bestRate=0.0
-    private var bestError=0.0
-    private val patterns=listOf(5 to 40L,1 to 40L,1 to 20L,1 to 10L,5 to 20L,5 to 10L,10 to 40L,10 to 20L,10 to 10L)
-    private fun resetCalibrationTrial() { calibrationPhase=0; calibrationAt=0L; tapVotes.clear(); calibrationBalance=null; calibrationIdle=null; calibrationTap=null }
-    private fun calibrateOther(readings:List<ResourceReader.Reading>, now:Long) {
-        if(mode!="O" || calibrationIndex>=patterns.size) return
-        if(goldPending || quantumFrames>0 || dragging || now-otherHudAt>5000L || System.currentTimeMillis()<goldHoldUntil) { resetCalibrationTrial(); return }
-        val balance=readings.filter { it.kind=="O:balance" }.singleOrNull()?.value ?: return
-        val observedRate=readings.filter { it.kind=="O:passive" }.singleOrNull()?.value
-        val rate=observedRate ?: if(calibrationPhase==0 && calibrationBalance!=null && calibrationAt>0L && now-calibrationAt>=5000L && balance>=calibrationBalance!!) balance.subtract(calibrationBalance!!).divide(java.math.BigDecimal.valueOf((now-calibrationAt)/1000.0),java.math.MathContext.DECIMAL128) else if(calibrationPhase==2 && calibrationEnd!=null && now-calibrationEndAt>=5000L && balance>=calibrationEnd!!) balance.subtract(calibrationEnd!!).divide(java.math.BigDecimal.valueOf((now-calibrationEndAt)/1000.0),java.math.MathContext.DECIMAL128) else if(calibrationPhase==0 && calibrationBalance?.compareTo(balance)==0 && calibrationAt>0L && now-calibrationAt>=5000L) java.math.BigDecimal.ZERO else if(calibrationPhase==1 || calibrationPhase==3) calibrationIdle ?: return else if(calibrationPhase==2 && calibrationEnd?.compareTo(balance)==0 && now-calibrationEndAt>=5000L) java.math.BigDecimal.ZERO else { if(calibrationPhase==0 && (calibrationBalance==null || calibrationAt==0L || balance<calibrationBalance!!)) { calibrationBalance=balance; calibrationAt=now }; return }
-        val tap=readings.filter { it.kind=="tap" }.map { it.value }.minOrNull()
-        if(calibrationPhase==0) {
-            if(farmBusy) return
-            if(calibrationAt==0L) { calibrationAt=now; calibrationBalance=balance; return }
-            if(now-calibrationAt<5000L) return
-            calibrationBalance=balance; calibrationIdle=rate; calibrationStrokes=totalFingers; calibrationAt=now; calibrationPhase=1
-            starLog("efficiency_start",-1f,-1f,"pattern=${patterns[calibrationIndex]} balance=$balance idle=$rate")
-        } else if(calibrationPhase==1) {
-            if(tap!=null) { val key=tap.stripTrailingZeros(); tapVotes[key]=(tapVotes[key]?:0)+1 }
-            if(now-calibrationAt<30000L) return
-            if(farmBusy) { calibrationPhase=3; return }
-            calibrationEnd=balance; calibrationEndAt=now; calibrationEndStrokes=totalFingers; calibrationPhase=2
-        } else if(calibrationPhase==3) {
-            if(farmBusy) return
-            calibrationEnd=balance; calibrationEndAt=now; calibrationEndStrokes=totalFingers; calibrationPhase=2
-        } else {
-            if(now-calibrationEndAt<5000L || farmBusy) return
-            val start=calibrationBalance ?: return
-            val end=calibrationEnd ?: return
-            val idle=calibrationIdle ?: return
-            val voted=tapVotes.maxByOrNull { it.value }?.takeIf { it.value>=3 }?.key
-            val unit=referenceUnit ?: voted
-            val seconds=(calibrationEndAt-calibrationAt)/1000.0
-            val strokes=calibrationEndStrokes-calibrationStrokes
-            val passive=(idle.toDouble()+rate.toDouble())/2.0*seconds
-            val gain=end.subtract(start).toDouble()-passive
-            val error=(start.ulp().toDouble()+end.ulp().toDouble())/2.0 + kotlin.math.abs(idle.toDouble()-rate.toDouble())*seconds/2.0
-            val score=if(unit!=null && unit.toDouble()>0 && strokes>0 && seconds>0) gain/unit.toDouble()/seconds else Double.NaN
-            val uncertainty=if(unit!=null && unit.toDouble()>0 && seconds>0) error/unit.toDouble()/seconds else Double.POSITIVE_INFINITY
-            val valid=score.isFinite() && uncertainty.isFinite() && score>uncertainty && score*seconds<=strokes*2.0 && kotlin.math.abs(idle.toDouble()-rate.toDouble())<=idle.toDouble()*.15
-            starLog("efficiency_result",-1f,-1f,"pattern=${patterns[calibrationIndex]} strokes=$strokes seconds=$seconds gain=$gain tap=$unit equivalent_taps_s=$score uncertainty=$uncertainty valid=$valid")
-            if(valid && ((calibrationIndex==0) || (bestRate>0 && score-uncertainty>bestRate+bestError))) { bestPattern=calibrationIndex; bestRate=score; bestError=uncertainty }
-            if(!valid && calibrationRetries<1) { calibrationRetries++; starLog("efficiency_retry",-1f,-1f,"pattern=${patterns[calibrationIndex]}"); resetCalibrationTrial(); return }
-            calibrationRetries=0; calibrationIndex++; resetCalibrationTrial()
-            if(calibrationIndex>=patterns.size) starLog("efficiency_selected",-1f,-1f,"pattern=${patterns[bestPattern]} equivalent_taps_s=$bestRate")
-        }
-    }
-
-    private fun readResources(bitmap: Bitmap) {
-        val boosted=System.currentTimeMillis()<boostUntil
-        if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-        val epoch=resourceEpoch; val generation=captureGeneration; val capturedMode=mode
-        val pos=IntArray(2); panel?.getLocationOnScreen(pos)
-        val rect=panel?.let { android.graphics.Rect(pos[0],pos[1],pos[0]+it.width,pos[1]+it.height) }
-        resourceReader.scan(bitmap,rect,capturedMode) { readings ->
-            if(running && generation==captureGeneration && epoch==resourceEpoch && claimStage==0 && !nanoPending && capturedMode==mode) {
-                if(mode=="O" && readings.any { it.kind=="O:balance" }) otherHudAt=android.os.SystemClock.elapsedRealtime()
-                val accepted=ledger.accept(mode,readings,android.os.SystemClock.elapsedRealtime())
-                if(accepted.isNotEmpty() && (accepted.any { it.contains(":tap=") } || (System.currentTimeMillis()-observationStart)%10000L<1800L)) starLog("resource_sample",-1f,-1f,accepted.joinToString(" ")+" boosted=$boosted step=$farmStep")
-                refreshStatus()
-            }
-        }
     }
 
     private var sessionMono=0L
@@ -601,7 +518,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(now-switchAt>=700L && selectedScreen(b,switchTarget) && !selectedScreen(b,if(switchTarget=="I") "E" else "I")) {
                 mode=switchTarget; switchTarget=""; modeButton?.text="E / I: $objective"
                 claiming=mode=="E"; nanoTest=claiming; if(claiming) gardenEnteredAt=now
-                resourceEpoch++; ledger.invalidate(); streak=0; misses=0; trackX=-1f; trackY=-1f; vx=0f; vy=0f
+                streak=0; misses=0; trackX=-1f; trackY=-1f; vx=0f; vy=0f
                 background=IntArray(0); previousMask=BooleanArray(0); frames=1
                 goldStreak=0; goldHoldUntil=0L; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
                 starLog("screen_switch_verified",-1f,-1f,"mode=$mode")
@@ -627,13 +544,12 @@ class FarmerAccessibilityService : AccessibilityService() {
         return true
     }
 
-    private var otherHudAt=0L
     private var recoveryAt=0L
     private var recoveryReason=""
     private fun suspendForRecovery(reason:String) {
         if(recoveryAt==0L) {
             recoveryAt=android.os.SystemClock.elapsedRealtime(); recoveryReason=reason
-            lastTrialTick=0; resourceEpoch++; ledger.invalidate()
+            lastTrialTick=0; 
             starLog("recovery_wait",-1f,-1f,reason)
         }
         if(android.os.SystemClock.elapsedRealtime()-recoveryAt>=15000L) {
@@ -650,14 +566,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         if(farm && mode=="O") {
             frames++
-            if(quantumFrame(bitmap)) { resetCalibrationTrial(); return }
-            val age=android.os.SystemClock.elapsedRealtime()-otherHudAt
-            if(otherHudAt==0L || age>8000L) {
-                if(System.currentTimeMillis()-observationStart>30000L && (otherHudAt==0L || age>30000L)) { starLog("other_pause",-1f,-1f,"currency HUD not verified"); pauseAutomation() }
-                return
-            }
+            if(quantumFrame(bitmap)) return
             observeGold(bitmap)
-            if(goldPending || System.currentTimeMillis()<goldHoldUntil) resetCalibrationTrial()
             return
         }
         if(farm && recoveryAt>0L) {
@@ -680,8 +590,12 @@ class FarmerAccessibilityService : AccessibilityService() {
             mode=if(garden) "E" else "I"; claiming=garden; nanoTest=garden
             initialScreenPending=false
             if(garden) gardenEnteredAt=System.currentTimeMillis()
-            if(ideas && !(objective=="I" && lastStarAt>0L)) nextGarden=System.currentTimeMillis()
-            if(garden && objective=="I" && lastStarAt>0L) nextIdeas=System.currentTimeMillis()
+            val now=System.currentTimeMillis()
+            val predicted=lastStarAt+starPeriod-10000L
+            val usable=objective=="I" && lastStarAt>0L && predicted>now && lastStarAt<=now
+            if(ideas) nextGarden=if(usable) predicted else now
+            if(garden && usable) { nextIdeas=now; nextGarden=predicted }
+            starLog("resume_prediction",-1f,-1f,"usable=$usable garden_in_ms=${nextGarden-now}")
             starLog("initial_screen",-1f,-1f,"goal=$objective screen=$mode")
         }
         if(farm && switchFrame(bitmap)) return
@@ -870,8 +784,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val now=android.os.SystemClock.uptimeMillis()
                 if(farmDue>0L) schedulerDelayMax=maxOf(schedulerDelayMax,now-farmDue)
                 val boosted=System.currentTimeMillis()<boostUntil
-                if(boosted!=resourceBoost) { resourceBoost=boosted; resourceEpoch++; ledger.invalidate() }
-                val allowed=(mode!="O" || (otherHudAt>0L && android.os.SystemClock.elapsedRealtime()-otherHudAt<=8000L)) && !goldPending && recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
+                val allowed=!goldPending && recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0
                 if(!allowed || dragging || boosted) lastTrialTick=0
                 if(!allowed || farmBusy || dragging) { farmDue=android.os.SystemClock.uptimeMillis()+10L; handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
@@ -902,7 +815,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         farmBusy=false
                         val latency=android.os.SystemClock.uptimeMillis()-now
                         gestureCallbacks++; gestureLatencySum+=latency; gestureLatencyMax=maxOf(gestureLatencyMax,latency)
-                        if(ok) { totalFingers+=actual; ledger.taps(mode,actual,android.os.SystemClock.elapsedRealtime()) }
+                        if(ok) { totalFingers+=actual }
                         if(!probe && !boosted && claimStage==0 && !nanoPending) {
                             if(ok) farmDone+=actual else farmFailed++
                             val end=android.os.SystemClock.uptimeMillis()
@@ -1017,7 +930,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             3 -> {
                 if(switchEnabled && objective=="I" && lastStarAt>0L) { nextIdeas=now; nextGarden=lastStarAt+starPeriod-(if(autoCount>=2) 5000L else 10000L); starLog("switch_schedule",-1f,-1f,"period_ms=$starPeriod ideas_in_ms=${nextIdeas-now} garden_in_ms=${nextGarden-now}") }
                 claims++; starLog("claim_sequence_finished",-1f,-1f,"dialogs no longer matched count=$claims")
-                resourceEpoch++; ledger.invalidate(); claimStage=0; trackX=-1f; trackY=-1f; streak=0; misses=0; vx=0f; vy=0f
+                claimStage=0; trackX=-1f; trackY=-1f; streak=0; misses=0; vx=0f; vy=0f
             }
         }
         refreshStatus()
@@ -1088,7 +1001,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val now=System.currentTimeMillis()
         val rate=if(now>observationStart && running) totalFingers*1000/maxOf(1L,now-observationStart) else 0
         val star=if(nextGarden>0L) "${maxOf(0L,nextGarden-now)/1000}s" else "?"
-        status?.text=if(running && recoveryAt>0L) "Waiting for game screen…" else if(running && mode=="O") "Other • $rate strokes/s\n"+ledger.summary(mode,android.os.SystemClock.elapsedRealtime()) else if(running) "$mode • $rate strokes/s • ★$claims\nGarden in $star\n"+ledger.summary(mode,android.os.SystemClock.elapsedRealtime()).substringBefore("\nExpected") else "Paused • $objective"
+        status?.text=if(running && recoveryAt>0L) "Waiting for game screen…" else if(running && mode=="O") "Other • $rate strokes/s" else if(running) "$mode • $rate strokes/s • ★$claims\nGarden in $star" else if(objective=="I" && lastStarAt>0L) "Paused • I • next Garden in ${maxOf(0L,lastStarAt+starPeriod-10000L-now)/1000}s" else "Paused • $objective"
     }
 
     private fun appendCsv(line: String) {
