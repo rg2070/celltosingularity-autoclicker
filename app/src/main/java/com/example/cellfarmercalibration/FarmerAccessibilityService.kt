@@ -82,6 +82,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var farmStart = 0L
     private var boostUntil = 0L
     private var nanoPhase = 0
+    private var nanoRetried=false
+    private var nanoInspected=false
     private var nanoTest = false
     private var nanoPending = false
     private var nanoAt = 0L
@@ -146,7 +148,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
             gamePackage = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
-            Diagnostics.log(this, "v12-switch13 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
+            Diagnostics.log(this, "v12-switch14 start goal=$objective screen=$mode farm=$farm initialCollect=$claiming active=${activeAppPackage()} event=$foregroundPackage")
             if (collect && gamePackage == null) {
                 status?.text = "Open Cells first (game package not verified)"
                 Diagnostics.log(this, "Package check: active=${rootInActiveWindow?.packageName} foreground=$foregroundPackage")
@@ -378,8 +380,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         val cols=120; val rows=220
         val mask=BooleanArray(cols*rows)
         val yellow=BooleanArray(cols*rows)
-        for(y in 38..198) for(x in 1..112) {
-            if(x>110 && y>80) continue
+        for(y in 48..190) for(x in 1..117) {
+            if(x>105 && y>80) continue
             if(x<15 && y>145) continue
             val px=x*b.width/cols; val py=y*b.height/rows
             if(panel?.let { px>=pos[0] && px<pos[0]+it.width && py>=pos[1] && py<pos[1]+it.height }==true) continue
@@ -468,7 +470,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if(age>450L) { abandon("stale frame age=$age"); return }
                 val lead=((age+35L).toFloat()/dt).coerceIn(0f,1.25f)
                 val tx=sx+dx*lead; val ty=sy+dy*lead
-                if(tx !in .015f.. .875f || ty !in .20f.. .845f || (tx<.13f && ty>.66f)) { abandon("outside safe target region x=$tx y=$ty"); return }
+                if(tx !in .015f.. .875f || ty !in .22f.. .79f || (tx<.13f && ty>.66f)) { abandon("outside safe target region x=$tx y=$ty"); return }
                 val px=tx*width; val py=ty*height
                 val p=IntArray(2); panel?.getLocationOnScreen(p)
                 if(panel?.let { px>=p[0] && px<p[0]+it.width && py>=p[1] && py<p[1]+it.height }==true) { abandon("overlay blocks target"); return }
@@ -517,7 +519,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(switchTarget.isNotEmpty()) {
             if(now-switchAt>=700L && selectedScreen(b,switchTarget) && !selectedScreen(b,if(switchTarget=="I") "E" else "I")) {
                 mode=switchTarget; switchTarget=""; modeButton?.text="E / I: $objective"
-                claiming=mode=="E"; nanoTest=claiming; if(claiming) gardenEnteredAt=now
+                claiming=mode=="E"; nanoTest=claiming; if(claiming) { gardenEnteredAt=now; nanoInspected=false }
                 streak=0; misses=0; trackX=-1f; trackY=-1f; vx=0f; vy=0f
                 background=IntArray(0); previousMask=BooleanArray(0); frames=1
                 goldStreak=0; goldHoldUntil=0L; farmTime=0; farmDone=0; farmFailed=0; lastTrialTick=0
@@ -577,9 +579,12 @@ class FarmerAccessibilityService : AccessibilityService() {
             starLog("recovery_resumed",-1f,-1f,"reason=$recoveryReason duration_ms=${android.os.SystemClock.elapsedRealtime()-recoveryAt}")
             recoveryAt=0L; recoveryReason=""; streak=0; misses=0; trackX=-1f; trackY=-1f; goldStreak=0
         }
-        if(nanoVerifyUntil>0L) {
+        if(mode=="E" && claiming && !nanoInspected && claimStage==0 && !nanoPending && selectedScreen(bitmap,"E")) {
+            nanoInspected=true; nanoOrange(bitmap); starLog("nano_garden_check",.067f,.754f,"active=${nanoActive(bitmap)} ready=${nanoReady(bitmap)}")
+        }
+        if(nanoVerifyUntil>0L && mode=="E") {
             val now=android.os.SystemClock.elapsedRealtime()
-            if(nanoActive(bitmap) && claimStage==0 && !nanoPending) { starLog("nano_activation_verified",.067f,.754f,"active toggle visible"); nanoVerifyUntil=0L }
+            if(nanoActive(bitmap) && claimStage==0) { starLog("nano_activation_verified",.067f,.754f,"active toggle visible"); nanoVerifyUntil=0L }
             else if(now>=nanoVerifyUntil) { starLog("nano_activation_unverified",.067f,.754f,"toggle not confirmed in existing frames"); nanoVerifyUntil=0L }
         }
         if(farm && claimStage==0 && !nanoPending && quantumFrame(bitmap)) return
@@ -589,7 +594,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(garden==ideas) { if(System.currentTimeMillis()-maxOf(observationStart,claimAt,quantumAt)>5000L) { starLog("initial_screen_unverified",-1f,-1f,"garden=$garden ideas=$ideas"); pauseAutomation() }; return }
             mode=if(garden) "E" else "I"; claiming=garden; nanoTest=garden
             initialScreenPending=false
-            if(garden) gardenEnteredAt=System.currentTimeMillis()
+            if(garden) { gardenEnteredAt=System.currentTimeMillis(); nanoInspected=false }
             val now=System.currentTimeMillis()
             val predicted=lastStarAt+starPeriod-10000L
             val usable=objective=="I" && lastStarAt>0L && predicted>now && lastStarAt<=now
@@ -681,7 +686,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                         if(switchEnabled) { val at=observationStart+acquiredAt; val delta=at-lastStarAt; if(lastStarAt>0L && delta in 145000L..180000L) starPeriod=(starPeriod*3+delta)/4; lastStarAt=at }
                         if (claiming) {
                             if (nanoTest && (nanoOrange(bitmap) || nanoReady(bitmap)) && !nanoActive(bitmap)) {
-                                nanoPending=true; nanoPhase=1; nanoAt=System.currentTimeMillis()
+                                nanoPending=true; nanoRetried=false; nanoPhase=1; nanoAt=System.currentTimeMillis()
                                 claimTap(bitmap,.067f,.754f,"nanobot_tap")
                             } else {
                                 if(nanoTest) starLog("nano_skip",.067f,.754f,if(nanoActive(bitmap)) "already active" else "cooldown or uncertain; no reset probe")
@@ -695,6 +700,10 @@ class FarmerAccessibilityService : AccessibilityService() {
                     }
                 }
                 if (nanoPending && nanoPhase!=2 && streak>=6 && (nanoActive(bitmap) || System.currentTimeMillis()-nanoAt>=1200L)) {
+                    if(!nanoActive(bitmap) && nanoReady(bitmap) && !nanoRetried && !farmBusy && !dragging) {
+                        nanoRetried=true; nanoAt=System.currentTimeMillis(); starLog("nano_retry",.067f,.754f,"ready ring still visible"); claimTap(bitmap,.067f,.754f,"nanobot_tap"); return
+                    }
+                    starLog("nano_before_star",.067f,.754f,"active=${nanoActive(bitmap)} ready=${nanoReady(bitmap)} retried=$nanoRetried"); nanoVerifyUntil=0L
                     nanoPending=false
                     boostRequested=false; claimRetries=0; claimStage=1; claimAt=System.currentTimeMillis(); popupFrames=0
                     claimTap(bitmap,trackX+vx*.5f,trackY+vy*.5f,"star_tap")
@@ -721,7 +730,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(r>225 && g>225 && bl>225) white++
             if(r>200 && g in 95..210 && bl<110) orange++
         }
-        return white>=4 && orange>=12
+        return white>=6 && orange>=16
     }
 
     private fun nanoOrange(b: Bitmap): Boolean {
