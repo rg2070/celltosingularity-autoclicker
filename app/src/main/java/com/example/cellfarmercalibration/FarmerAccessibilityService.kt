@@ -608,7 +608,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         if(farm && switchFrame(bitmap)) return
         if(farm && priorityBusy) return
-        if(farm && farmBusy && (priorityWaiting || streak>0 || claimStage!=0 || nanoPending || (System.currentTimeMillis()>=nanoNextAttempt && nanoReady(bitmap)))) { priorityWaiting=true; return }
+        if(farm && farmBusy && (priorityWaiting || streak>0 || claimStage!=0 || nanoPending || (System.currentTimeMillis()>=nanoNextAttempt && nanoOrange(bitmap) && !nanoActive(bitmap)))) { priorityWaiting=true; return }
         priorityWaiting=false
         if(farm && mode=="I") {
             if(!selectedScreen(bitmap,"I") || selectedScreen(bitmap,"E")) {
@@ -626,8 +626,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         if (nanoPending && System.currentTimeMillis()-nanoAt>6500L) { starLog("nano_timeout",trackX,trackY,"activation not verified"); nanoPending=false; nanoPhase=0; nanoNextAttempt=System.currentTimeMillis()+15000L; if(streak>=6) streak=5; return }
         if (nanoPending && handleNano(bitmap)) return
-        if(nanoPending && (nanoActive(bitmap) || System.currentTimeMillis()-nanoAt>1800L)) { nanoPending=false; nanoPhase=0; nanoNextAttempt=System.currentTimeMillis()+15000L; if(streak>=6) streak=5 }
-        if(farm && nanoTest && !nanoPending && streak==0 && claimStage==0 && !farmBusy && !dragging && System.currentTimeMillis()>=nanoNextAttempt && selectedScreen(bitmap,"E") && nanoReady(bitmap)) { nanoPending=true; nanoPhase=1; nanoAt=System.currentTimeMillis(); nanoNextAttempt=nanoAt+15000L; claimTap(bitmap,.067f,.817f,"nanobot_tap"); return }
+        if(nanoPending && nanoPhase!=2 && System.currentTimeMillis()-nanoAt>=650L) { nanoPending=false; nanoPhase=0; nanoNextAttempt=System.currentTimeMillis()+15000L; if(streak>=6) streak=5 }
+        if(farm && nanoTest && !nanoPending && streak==0 && claimStage==0 && !farmBusy && !dragging && System.currentTimeMillis()>=nanoNextAttempt && selectedScreen(bitmap,"E") && nanoOrange(bitmap) && !nanoActive(bitmap)) { nanoPending=true; nanoPhase=1; nanoAt=System.currentTimeMillis(); nanoNextAttempt=nanoAt+15000L; claimTap(bitmap,.067f,.817f,"nanobot_tap"); return }
         val cols = 90
         val rows = 160
         val n = cols * rows
@@ -694,8 +694,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                         previousSpawn = acquiredAt
                         if(farm) { val at=observationStart+acquiredAt; val delta=at-lastStarAt; if(lastStarAt>0L && delta in 145000L..180000L) starPeriod=(starPeriod*3+delta)/4; lastStarAt=at }
                         if (claiming) {
-                            if (nanoTest && System.currentTimeMillis()>=nanoNextAttempt && nanoReady(bitmap) && !nanoActive(bitmap)) {
-                                nanoPending=true; nanoRetried=false; nanoPhase=1; nanoAt=System.currentTimeMillis()
+                            if (nanoTest && System.currentTimeMillis()>=nanoNextAttempt && nanoOrange(bitmap) && !nanoActive(bitmap)) {
+                                nanoPending=true; nanoRetried=false; nanoPhase=1; nanoAt=System.currentTimeMillis(); nanoNextAttempt=nanoAt+15000L
                                 claimTap(bitmap,.067f,.817f,"nanobot_tap")
                             } else {
                                 if(nanoTest) starLog("nano_skip",.067f,.817f,if(nanoActive(bitmap)) "already active" else "cooldown or uncertain; no reset probe")
@@ -708,8 +708,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                         trackX=-1f; trackY=-1f; streak=0; vx=0f; vy=0f
                     }
                 }
-                if (nanoPending && nanoPhase!=2 && streak>=6 && (nanoActive(bitmap) || System.currentTimeMillis()-nanoAt>=1200L)) {
-                    if(!nanoActive(bitmap) && nanoReady(bitmap) && !nanoRetried && !farmBusy && !dragging) {
+                if (nanoPending && nanoPhase!=2 && streak>=6 && System.currentTimeMillis()-nanoAt>=650L) {
+                    if(!nanoActive(bitmap) && nanoOrange(bitmap) && !nanoActive(bitmap) && !nanoRetried && !farmBusy && !dragging) {
                         nanoRetried=true; nanoAt=System.currentTimeMillis(); starLog("nano_retry",.067f,.817f,"ready ring still visible"); claimTap(bitmap,.067f,.817f,"nanobot_tap"); return
                     }
                     starLog("nano_before_star",.067f,.817f,"active=${nanoActive(bitmap)} ready=${nanoReady(bitmap)} retried=$nanoRetried"); nanoVerifyUntil=0L
@@ -739,7 +739,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             if(r>225 && g>225 && bl>225) white++
             if(r>200 && g in 95..210 && bl<110) orange++
         }
-        return white>=6 && orange>=16
+        return white>=4 && orange>=12
     }
 
     private fun nanoOrange(b: Bitmap): Boolean {
@@ -783,7 +783,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(nanoPhase==2) {
             if(purple>=8) return true
             if(nanoActive(b)) { nanoPhase=3; return false }
-            if(nanoReady(b)) { nanoPhase=3; nanoAt=System.currentTimeMillis(); claimTap(b,.067f,.817f,"nano_activate_after_recharge"); return true }
+            if(nanoOrange(b)) { nanoPhase=3; claimTap(b,.067f,.817f,"nano_activate_after_recharge"); return true }
             return true
         }
         return false
