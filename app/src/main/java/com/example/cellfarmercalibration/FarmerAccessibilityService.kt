@@ -83,6 +83,8 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var boostUntil = 0L
     private var nanoPhase = 0
     private var nanoNextAttempt=0L
+    private var priorityWaiting=false
+    private var priorityBusy=false
     private var nanoRetried=false
     private var nanoInspected=false
     private var nanoTest = false
@@ -144,7 +146,7 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun beginLearning(collect: Boolean, nano: Boolean = false, farming: Boolean = false) {
             if (running) pauseAutomation()
             recoveryAt=0L; recoveryReason=""; mode=if(objective=="O") "O" else "E"; switchEnabled=false; initialScreenPending=farming && objective!="O"; gardenEnteredAt=0L; switchTarget=""; switchAt=0L; nextGarden=0L; nextIdeas=0L; goldPending=false; goldFrameAt=0L; goldStreak=0; goldLast=0L; goldHoldUntil=0L; quantumAt=0L; quantumAttempts=0; quantumFrames=0
-            farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
+            priorityWaiting=false; priorityBusy=false; nanoNextAttempt=0L; farm=farming; totalFingers=0; boostRequested=false; missedBoosts=0; farmBusy=false; farmStep=0; farmTime=0; farmDone=0; farmFailed=0; boostUntil=0; nanoPhase=0
             nanoTest = nano && mode=="E"; nanoPending = false
             claiming = collect && mode=="E"
             claimStage = 0; popupFrames = 0; claims = 0; claimRetries=0; lastTrialTick=0
@@ -605,7 +607,9 @@ class FarmerAccessibilityService : AccessibilityService() {
             starLog("initial_screen",-1f,-1f,"goal=$objective screen=$mode")
         }
         if(farm && switchFrame(bitmap)) return
-        if(farm && farmBusy && (streak>0 || claimStage!=0 || nanoPending || nanoReady(bitmap))) return
+        if(farm && priorityBusy) return
+        if(farm && farmBusy && (priorityWaiting || streak>0 || claimStage!=0 || nanoPending || (System.currentTimeMillis()>=nanoNextAttempt && nanoReady(bitmap)))) { priorityWaiting=true; return }
+        priorityWaiting=false
         if(farm && mode=="I") {
             if(!selectedScreen(bitmap,"I") || selectedScreen(bitmap,"E")) {
                 suspendForRecovery("Ideas selection not verified"); return
@@ -683,6 +687,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 if (streak == 0) acquiredAt = elapsed
                 trackX=best.first; trackY=best.second; misses=0; streak++
                 if (streak == 6) {
+                    if(farmBusy || dragging) { streak=5; priorityWaiting=true; return }
                     if (vy < -.002f && vx > -.003f) {
                         autoCount++
                         starLog("auto_visible",trackX,trackY,"first_ms=$acquiredAt interval_ms=${if(previousSpawn<0) -1 else acquiredAt-previousSpawn}")
@@ -778,7 +783,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if(nanoPhase==2) {
             if(purple>=8) return true
             if(nanoActive(b)) { nanoPhase=3; return false }
-            if(nanoReady(b) || nanoOrange(b)) { nanoPhase=3; nanoAt=System.currentTimeMillis(); claimTap(b,.067f,.817f,"nano_activate_after_recharge"); return true }
+            if(nanoReady(b)) { nanoPhase=3; nanoAt=System.currentTimeMillis(); claimTap(b,.067f,.817f,"nano_activate_after_recharge"); return true }
             return true
         }
         return false
@@ -801,7 +806,7 @@ class FarmerAccessibilityService : AccessibilityService() {
                 val boosted=System.currentTimeMillis()<boostUntil
                 val allowed=!goldPending && recoveryAt==0L && frames>0 && !initialScreenPending && switchTarget.isEmpty() && !(switchEnabled && ((mode=="E" && nextIdeas>0L && System.currentTimeMillis()>=nextIdeas && streak==0) || (mode=="I" && nextGarden>0L && System.currentTimeMillis()>=nextGarden))) && System.currentTimeMillis()>=goldHoldUntil && quantumFrames==0 && claimStage==0 && !nanoPending && streak==0 && !(lastStarAt>0L && System.currentTimeMillis() in (lastStarAt+starPeriod-4000L)..(lastStarAt+starPeriod+8000L))
                 if(!allowed || dragging || boosted) lastTrialTick=0
-                if(!allowed || farmBusy || dragging) { farmDue=android.os.SystemClock.uptimeMillis()+10L; handler.postDelayed(this,10L); return }
+                if(!allowed || farmBusy || priorityBusy || priorityWaiting || dragging) { farmDue=android.os.SystemClock.uptimeMillis()+10L; handler.postDelayed(this,10L); return }
                 val step=farmStep.coerceAtMost(half*2-1)
                 val probe=false
                 val isolated=false
@@ -876,9 +881,11 @@ class FarmerAccessibilityService : AccessibilityService() {
             android.accessibilityservice.GestureDescription.StrokeDescription(path,0,45)).build()
         if(event=="nanobot_tap" || event=="nano_activate_after_recharge") nanoVerifyUntil=android.os.SystemClock.elapsedRealtime()+12000L
         starLog(event,x,y,"requested")
+        priorityBusy=true
+        val generation=captureGeneration
         if (!dispatchGesture(gesture,object: GestureResultCallback() {
-            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) { starLog("gesture_completed",x,y,event) }
-            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { starLog("gesture_cancelled",x,y,event); pauseAutomation() }
+            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { priorityBusy=false; starLog("gesture_completed",x,y,event) } }
+            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { if(generation==captureGeneration) { priorityBusy=false; starLog("gesture_cancelled",x,y,event); pauseAutomation() } }
         },handler)) { starLog("claim_abort",x,y,"gesture rejected"); pauseAutomation() }
     }
 
@@ -906,6 +913,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val now=System.currentTimeMillis()
         if(claimStage==0) {
             if(!boost && !ok) return false
+            if(farmBusy || dragging) { priorityWaiting=true; return true }
             claimStage=1; claimAt=now; claimRetries=0; boostRequested=false; popupFrames=0
             if(farm && lastStarAt==0L) { lastStarAt=now; starLog("star_timing_estimated",-1f,-1f,"existing reward dialog; spawn time unknown") }
             starLog("existing_reward_dialog",-1f,-1f,"boost=$boost ok=$ok")
@@ -935,6 +943,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             starLog("reward_closed_unverified",-1f,-1f,"confirmation absent; gameplay visible")
             boostUntil=0L; claimStage=3; popupFrames=0
         }
+        if(farmBusy || dragging || priorityBusy) return true
         val matched=when(claimStage) { 1 -> boost || ok; 2 -> ok && !boost; 3 -> !ok && !boost && gameplay; else -> false }
         popupFrames=if(matched) popupFrames+1 else 0
         if(popupFrames<2) return true
@@ -1016,7 +1025,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val now=System.currentTimeMillis()
         val rate=if(now>observationStart && running) totalFingers*1000/maxOf(1L,now-observationStart) else 0
         val star=if(nextGarden>0L) "${maxOf(0L,nextGarden-now)/1000}s" else "?"
-        status?.text=if(running && recoveryAt>0L) "Waiting for game screen…" else if(running && mode=="O") "Other • $rate strokes/s" else if(running) "$mode • $rate strokes/s • ★$claims\nGarden in $star" else if(objective=="I" && lastStarAt>0L) "Paused • I • next Garden in ${maxOf(0L,lastStarAt+starPeriod-10000L-now)/1000}s" else "Paused • $objective"
+        status?.text=if(running && recoveryAt>0L) "Waiting for game screen…" else if(running && mode=="O") "Other • $rate strokes/s" else if(running) "$objective • $rate strokes/s • ★$claims" else if(objective=="I" && lastStarAt>0L) "Paused • I • next Garden in ${maxOf(0L,lastStarAt+starPeriod-10000L-now)/1000}s" else "Paused • $objective"
     }
 
     private fun appendCsv(line: String) {
