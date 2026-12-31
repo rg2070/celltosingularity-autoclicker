@@ -1069,10 +1069,21 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     // ---- Shop Advisor: Zero-app-switching scanner & button calibration ----
 
+    private fun fullScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        return if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
     private fun maybeTriggerScheduledScan(): Boolean {
         if (!AdvisorPrefs.isAutoScanEnabled(this) || shopScanning || calOverlay != null) return false
-        val dm = resources.displayMetrics
-        if (!AdvisorPrefs.hasCalibration(this, dm.widthPixels, dm.heightPixels)) return false
+        val (sw, sh) = fullScreenSize()
+        if (!AdvisorPrefs.hasCalibration(this, sw, sh)) return false
         if (claimStage != 0 || nanoPending || quantumFrames > 0 || streak > 0 || goldPending || switchTarget.isNotEmpty() || dragging || farmBusy || priorityBusy) return false
         if (mode == "O") return false
         val now = System.currentTimeMillis()
@@ -1090,7 +1101,7 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     fun startShopScan(manualFromOverlay: Boolean, scheduled: Boolean = false) {
         if (shopScanning) return
-        val dm = resources.displayMetrics
+        val (sw, sh) = fullScreenSize()
         val pkg = activeAppPackage()?.takeIf { it == "com.computerlunch.evolution" }
         if (pkg == null) {
             shopScanStatus = "Open Cells first"
@@ -1099,7 +1110,7 @@ class FarmerAccessibilityService : AccessibilityService() {
             return
         }
         gamePackage = pkg
-        val calibrated = AdvisorPrefs.hasCalibration(this, dm.widthPixels, dm.heightPixels)
+        val calibrated = AdvisorPrefs.hasCalibration(this, sw, sh)
         shopScanResumeFarm = scheduled || (manualFromOverlay && running)
         if (running) {
             // Pause active tapping loop without cancelling the scan we are starting.
@@ -1187,24 +1198,24 @@ class FarmerAccessibilityService : AccessibilityService() {
             return
         }
         val openDrawerNow = {
-            val dm = resources.displayMetrics
+            val (sw, sh) = fullScreenSize()
             val btnKey = if (next.kind == ShopItemKind.GENERATOR) AdvisorPrefs.BTN_GENERATOR else AdvisorPrefs.BTN_RESEARCH
-            val pt = AdvisorPrefs.getPoint(this, btnKey, dm.widthPixels, dm.heightPixels)
+            val pt = AdvisorPrefs.getPoint(this, btnKey, sw, sh)
             if (pt == null) {
                 cancelShopScan("missing calibration for $btnKey")
             } else {
                 shopScanStatus = "Opening ${next.kind.name.lowercase()} drawer…"
                 refreshStatus()
-                dispatchSingleTap(pt.first * dm.widthPixels, pt.second * dm.heightPixels, 65L) { ok ->
+                dispatchSingleTap(pt.first * sw, pt.second * sh, 80L) { ok ->
                     if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
                     if (!ok) { cancelShopScan("open tap cancelled"); return@dispatchSingleTap }
                     shopScanActiveDrawer = next.kind
-                    handler.postDelayed({ switchSubTabAndStart(gen, next) }, 850L)
+                    handler.postDelayed({ switchSubTabAndStart(gen, next, attempt = 0, retriedOpen = false) }, 950L)
                 }
             }
         }
         if (shopScanActiveDrawer != null) {
-            closeDrawerByDrag(gen) { handler.postDelayed({ openDrawerNow() }, 450L) }
+            closeDrawerByDrag(gen) { handler.postDelayed({ openDrawerNow() }, 550L) }
         } else {
             openDrawerNow()
         }
@@ -1224,47 +1235,75 @@ class FarmerAccessibilityService : AccessibilityService() {
                 shopScanner.begin(target.currency, target.kind)
                 shopScanStatus = "Scanning ${target.currency.code}/${target.kind.name.take(3)}…"
                 refreshStatus()
-                handler.postDelayed({ captureShopFrame(gen) }, 250L)
+                handler.postDelayed({ captureShopFrame(gen) }, 300L)
             }
         }
     }
 
-    private fun switchSubTabAndStart(gen: Int, target: ScanTarget, attempt: Int = 0) {
+    private fun switchSubTabAndStart(gen: Int, target: ScanTarget, attempt: Int = 0, retriedOpen: Boolean = false) {
         takeShopBitmap(gen) { bmp ->
             val overlayRect = getOverlayRect()
-            shopScanner.inspectFrame(bmp, overlayRect) { info, _ ->
+            shopScanner.inspectFrame(bmp, overlayRect) { info, lines ->
                 bmp.recycle()
                 shopScanBusy = false
                 if (!shopScanning || gen != shopScanGeneration) return@inspectFrame
                 val sawDrawer = info != null && (info.kind != null || info.tabPoints.isNotEmpty())
-                if (!sawDrawer && attempt < 3) {
-                    shopScanStatus = "Waiting for ${target.kind.name.lowercase()} drawer…"
+                if (!sawDrawer) {
+                    if (attempt < 2) {
+                        shopScanStatus = "Waiting for ${target.kind.name.lowercase()} drawer…"
+                        refreshStatus()
+                        handler.postDelayed({ switchSubTabAndStart(gen, target, attempt + 1, retriedOpen) }, 500L)
+                        return@inspectFrame
+                    }
+                    if (!retriedOpen && shopScanAutoNav) {
+                        // Retry tapping the drawer button once before giving up.
+                        val (sw, sh) = fullScreenSize()
+                        val btnKey = if (target.kind == ShopItemKind.GENERATOR) AdvisorPrefs.BTN_GENERATOR else AdvisorPrefs.BTN_RESEARCH
+                        val pt = AdvisorPrefs.getPoint(this, btnKey, sw, sh)
+                        if (pt != null) {
+                            shopScanStatus = "Retrying ${target.kind.name.lowercase()} open…"
+                            refreshStatus()
+                            dispatchSingleTap(pt.first * sw, pt.second * sh, 90L) {
+                                if (shopScanning && gen == shopScanGeneration) {
+                                    handler.postDelayed({ switchSubTabAndStart(gen, target, attempt = 0, retriedOpen = true) }, 950L)
+                                }
+                            }
+                            return@inspectFrame
+                        }
+                    }
+                    // STRICT GATE: never scan or scroll a screen where the drawer isn't visibly open!
+                    val sample = lines.take(10).joinToString(" | ") { "(${"%.2f".format(it.centerX)},${"%.2f".format(it.centerY)})${it.text}" }
+                    val msg = "ABORT ${target.tabName}: drawer not open (lines=${lines.size}) [$sample]"
+                    Diagnostics.log(this, msg)
+                    AdvisorStore.saveTabScan(this, target.currency, target.kind, null, emptyList(), msg)
+                    shopScanActiveDrawer = null
+                    shopScanStatus = "${target.tabName} drawer didn't open"
                     refreshStatus()
-                    handler.postDelayed({ switchSubTabAndStart(gen, target, attempt + 1) }, 450L)
+                    cancelShopScan("drawer not open")
                     return@inspectFrame
                 }
-                if (info != null) shopScanHandleY = info.handleY
-                val dm = resources.displayMetrics
+                shopScanHandleY = info!!.handleY
+                val (sw, sh) = fullScreenSize()
                 val fallbackPt = when (target.tabName) {
                     "LIFE" -> 0.16f to 0.605f
                     "CIVILIZATION" -> 0.45f to 0.605f
                     "EVOLUTION" -> 0.25f to 0.605f
                     else -> 0.75f to 0.605f
                 }
-                val pt = info?.tabPoints?.get(target.tabName) ?: fallbackPt
+                val pt = info.tabPoints[target.tabName] ?: fallbackPt
                 shopScanStatus = "Opening ${target.tabName}…"
                 refreshStatus()
-                dispatchSingleTap(pt.first * dm.widthPixels, pt.second * dm.heightPixels, 65L) { ok ->
+                dispatchSingleTap(pt.first * sw, pt.second * sh, 70L) { ok ->
                     if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
                     if (!ok) { cancelShopScan("tab tap cancelled"); return@dispatchSingleTap }
                     shopScanner.begin(target.currency, target.kind)
-                    val topY = (info?.listTop ?: 0.625f).coerceAtLeast(0.62f)
-                    val botY = (info?.listBottom ?: 0.905f).coerceAtMost(0.90f)
+                    val topY = info.listTop.coerceAtLeast(0.62f)
+                    val botY = info.listBottom.coerceAtMost(0.90f)
                     handler.postDelayed({
-                        scrollToTopBurst(gen, topY, botY, remaining = 2) {
-                            handler.postDelayed({ captureShopFrame(gen) }, 500L)
+                        scrollToTopBurst(gen, topY, botY, remaining = 3) {
+                            handler.postDelayed({ captureShopFrame(gen) }, 650L)
                         }
-                    }, 450L)
+                    }, 550L)
                 }
             }
         }
@@ -1273,18 +1312,18 @@ class FarmerAccessibilityService : AccessibilityService() {
     private fun scrollToTopBurst(gen: Int, listTop: Float, listBottom: Float, remaining: Int, done: () -> Unit) {
         if (!shopScanning || gen != shopScanGeneration) return
         if (remaining <= 0) { done(); return }
-        val dm = resources.displayMetrics
-        val x = dm.widthPixels * 0.45f
-        // Start well below the drawer grab handle/tabs so pulling down NEVER closes the drawer.
-        val startY = (listTop + 0.06f).coerceIn(0.68f, 0.74f) * dm.heightPixels
-        val endY = (listBottom - 0.04f).coerceIn(0.84f, 0.88f) * dm.heightPixels
+        val (sw, sh) = fullScreenSize()
+        val x = sw * 0.42f
+        // Slow, non-flinging pull-down strictly inside the list body so it never bounces or closes the drawer.
+        val startY = (listTop + 0.06f).coerceIn(0.68f, 0.73f) * sh
+        val endY = (listBottom - 0.05f).coerceIn(0.83f, 0.87f) * sh
         val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val gesture = android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 240L))
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 520L))
             .build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
-                handler.postDelayed({ scrollToTopBurst(gen, listTop, listBottom, remaining - 1, done) }, 280L)
+                handler.postDelayed({ scrollToTopBurst(gen, listTop, listBottom, remaining - 1, done) }, 380L)
             }
             override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { done() }
         }, handler)
@@ -1376,20 +1415,20 @@ class FarmerAccessibilityService : AccessibilityService() {
 
     private fun performShopSwipe(gen: Int, drawer: ShopScanner.DrawerInfo) {
         if (!shopScanning || gen != shopScanGeneration) return
-        val dm = resources.displayMetrics
-        val x = dm.widthPixels * 0.45f
-        val startY = (drawer.listBottom - 0.04f).coerceIn(0.68f, 0.89f) * dm.heightPixels
-        val viewportH = (drawer.listBottom - drawer.listTop).coerceAtLeast(0.18f)
-        val dist = (viewportH * 0.72f).coerceIn(0.14f, 0.42f) * dm.heightPixels
-        val endY = (startY - dist).coerceAtLeast(drawer.listTop * dm.heightPixels)
+        val (sw, sh) = fullScreenSize()
+        val x = sw * 0.42f
+        // Slow, controlled drag (no fling!) for ~18% of screen height so items don't overshoot or bounce.
+        val startY = (drawer.listBottom - 0.05f).coerceIn(0.80f, 0.87f) * sh
+        val dist = 0.17f * sh
+        val endY = (startY - dist).coerceAtLeast((drawer.listTop + 0.04f) * sh)
         val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val gesture = android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 380L))
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 650L))
             .build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
                 if (shopScanning && gen == shopScanGeneration) {
-                    handler.postDelayed({ captureShopFrame(gen) }, 550L)
+                    handler.postDelayed({ captureShopFrame(gen) }, 650L)
                 }
             }
             override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
@@ -1402,21 +1441,21 @@ class FarmerAccessibilityService : AccessibilityService() {
     }
 
     private fun closeDrawerByDrag(gen: Int, onClosed: () -> Unit) {
-        val dm = resources.displayMetrics
-        val x = dm.widthPixels * 0.50f
-        val startY = shopScanHandleY.coerceIn(0.08f, 0.62f) * dm.heightPixels
-        val endY = dm.heightPixels * 0.965f
+        val (sw, sh) = fullScreenSize()
+        val x = sw * 0.50f
+        val startY = shopScanHandleY.coerceIn(0.08f, 0.58f) * sh
+        val endY = sh * 0.965f
         shopScanStatus = "Closing drawer…"
         refreshStatus()
         val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val gesture = android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 420L))
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 480L))
             .build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
                 shopScanActiveDrawer = null
                 if (shopScanning && gen == shopScanGeneration) {
-                    handler.postDelayed({ onClosed() }, 600L)
+                    handler.postDelayed({ onClosed() }, 650L)
                 }
             }
             override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
@@ -1448,7 +1487,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         if (shopScanning) cancelShopScan("starting calibration")
         calStep = 0
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        val dm = resources.displayMetrics
+        val (sw, sh) = fullScreenSize()
         val steps = listOf(
             AdvisorPrefs.BTN_GENERATOR to "Generator icon (bottom DNA)",
             AdvisorPrefs.BTN_RESEARCH to "Research icon (bottom Flask)"
@@ -1469,8 +1508,8 @@ class FarmerAccessibilityService : AccessibilityService() {
             android.graphics.PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (dm.widthPixels - dotSize) / 2
-            y = (dm.heightPixels - dotSize) / 2
+            x = (sw - dotSize) / 2
+            y = (sh - dotSize) / 2
         }
         var dX = 0f; var dY = 0f; var sX = 0; var sY = 0
         dot.setOnTouchListener { _, event ->
@@ -1479,8 +1518,8 @@ class FarmerAccessibilityService : AccessibilityService() {
                     dX = event.rawX; dY = event.rawY; sX = dotLp.x; sY = dotLp.y; true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    dotLp.x = (sX + (event.rawX - dX).toInt()).coerceIn(0, max(0, dm.widthPixels - dotSize))
-                    dotLp.y = (sY + (event.rawY - dY).toInt()).coerceIn(0, max(0, dm.heightPixels - dotSize))
+                    dotLp.x = (sX + (event.rawX - dX).toInt()).coerceIn(0, max(0, sw - dotSize))
+                    dotLp.y = (sY + (event.rawY - dY).toInt()).coerceIn(0, max(0, sh - dotSize))
                     windowManager?.updateViewLayout(dot, dotLp)
                     true
                 }
@@ -1502,12 +1541,12 @@ class FarmerAccessibilityService : AccessibilityService() {
             btnRow.addView(Button(this@FarmerAccessibilityService).apply {
                 text = "Save dot"
                 setOnClickListener {
-                    val cx = (dotLp.x + dotSize / 2f) / dm.widthPixels.toFloat()
-                    val cy = (dotLp.y + dotSize / 2f) / dm.heightPixels.toFloat()
-                    AdvisorPrefs.savePoint(this@FarmerAccessibilityService, steps[calStep].first, dm.widthPixels, dm.heightPixels, cx, cy)
+                    val cx = (dotLp.x + dotSize / 2f) / sw.toFloat()
+                    val cy = (dotLp.y + dotSize / 2f) / sh.toFloat()
+                    AdvisorPrefs.savePoint(this@FarmerAccessibilityService, steps[calStep].first, sw, sh, cx, cy)
                     calStep++
                     if (calStep >= steps.size) {
-                        Diagnostics.log(this@FarmerAccessibilityService, "Shop buttons calibrated for ${dm.widthPixels}x${dm.heightPixels}")
+                        Diagnostics.log(this@FarmerAccessibilityService, "Shop buttons calibrated for ${sw}x${sh}")
                         stopButtonCalibration()
                         android.widget.Toast.makeText(this@FarmerAccessibilityService, "Shop buttons saved!", android.widget.Toast.LENGTH_SHORT).show()
                         refreshStatus()

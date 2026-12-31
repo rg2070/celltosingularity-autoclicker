@@ -121,19 +121,22 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — v15-shop-advisor\n\nEnable accessibility once, then use START to show the overlay. Tap Sc on the overlay to scan Life, Civilization, Evolution & Technology with zero app-switching."
+            text = "Cell Farmer — v17-shop-advisor\n\nEnable accessibility once, then use START to show the overlay. Tap Sc on the overlay to scan Life, Civilization, Evolution & Technology with zero app-switching."
             textSize = 16f
             setPadding(0, 12, 0, 12)
         })
 
         // ---- Shop Advisor Section ----
-        val dm = resources.displayMetrics
+        val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+        val fullBounds = if (android.os.Build.VERSION.SDK_INT >= 30) wm.maximumWindowMetrics.bounds else null
+        val screenW = fullBounds?.width() ?: resources.displayMetrics.widthPixels
+        val screenH = fullBounds?.height() ?: resources.displayMetrics.heightPixels
         val advisorStatus = TextView(this).apply {
             textSize = 14f
             setPadding(0, 8, 0, 4)
         }
         fun refreshAdvisorStatus() {
-            val cal = AdvisorPrefs.hasCalibration(this, dm.widthPixels, dm.heightPixels)
+            val cal = AdvisorPrefs.hasCalibration(this, screenW, screenH)
             val snap = AdvisorStore.load(this)
             val age = if (snap.updatedAtMs > 0L) {
                 AdvisorFormat.duration(((System.currentTimeMillis() - snap.updatedAtMs) / 1000L).toBigDecimal()) + " ago"
@@ -161,7 +164,7 @@ class MainActivity : Activity() {
         layout.addView(Button(this).apply {
             text = "Clear Shop Button Calibration"
             setOnClickListener {
-                AdvisorPrefs.clearCalibration(this@MainActivity, dm.widthPixels, dm.heightPixels)
+                AdvisorPrefs.clearCalibration(this@MainActivity, screenW, screenH)
                 refreshAdvisorStatus()
                 android.widget.Toast.makeText(this@MainActivity, "Calibration cleared", android.widget.Toast.LENGTH_SHORT).show()
             }
