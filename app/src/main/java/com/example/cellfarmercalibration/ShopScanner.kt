@@ -50,6 +50,7 @@ class ShopScanner {
     private var bestBalance: BigDecimal? = null
     private var bestRate: BigDecimal? = null
     private var staleFrames = 0
+    private var emptyFrames = 0
     private var lastDrawer = DrawerInfo(
         kind = null,
         handleY = 0.535f,
@@ -71,6 +72,7 @@ class ShopScanner {
         bestBalance = null
         bestRate = null
         staleFrames = 0
+        emptyFrames = 0
         debug.clear()
         debug.appendLine("== Scan ${currency.code}/${kind.name} ==")
     }
@@ -194,8 +196,14 @@ class ShopScanner {
                 }
             }
         }
-        val handleY = (headerTop?.minus(0.026f) ?: lastDrawer.handleY).coerceIn(0.06f, 0.62f)
-        val listTop = (tabBottom?.plus(0.012f) ?: (handleY + 0.09f)).coerceIn(0.16f, 0.72f)
+        val handleY = (headerTop?.minus(0.026f) ?: lastDrawer.handleY).coerceIn(0.06f, 0.58f)
+        val rawListTop = tabBottom?.plus(0.012f) ?: (handleY + 0.095f)
+        // Only allow a very high listTop if we actually saw the drawer header near the top (full-screen mode).
+        val listTop = if (headerTop != null && headerTop < 0.40f) {
+            rawListTop.coerceIn(0.16f, 0.65f)
+        } else {
+            rawListTop.coerceIn(0.60f, 0.70f)
+        }
         val info = DrawerInfo(
             kind = detectedKind ?: lastDrawer.kind,
             handleY = handleY,
@@ -211,6 +219,14 @@ class ShopScanner {
         frameCount++
         val drawer = detectDrawer(lines)
         extractHud(lines)
+
+        if (frameCount == 1) {
+            debug.appendLine("Drawer detected: kind=${drawer.kind} handleY=${"%.2f".format(drawer.handleY)} list=${"%.2f".format(drawer.listTop)}..${"%.2f".format(drawer.listBottom)} tabs=${drawer.tabPoints.keys}")
+            debug.appendLine("Raw lines (${lines.size}):")
+            for (l in lines.take(25)) {
+                debug.appendLine("  (${"%.2f".format(l.centerX)},${"%.2f".format(l.centerY)}) ${l.text}")
+            }
+        }
 
         val bodyLines = lines.filter { line ->
             line.centerY in drawer.listTop..drawer.listBottom &&
@@ -231,10 +247,10 @@ class ShopScanner {
             }
         }
 
-        val emptyTab = frameCount == 1 && rows.isEmpty()
+        emptyFrames = if (rows.isEmpty() && collected.isEmpty()) emptyFrames + 1 else 0
         staleFrames = if (frameCount > 1 && added == 0) staleFrames + 1 else 0
-        val reachedEnd = emptyTab || staleFrames >= 2 || frameCount >= 12
-        debug.appendLine("Frame $frameCount: list=${"%.2f".format(drawer.listTop)}..${"%.2f".format(drawer.listBottom)} rows=${rows.size} added=$added total=${collected.size} stale=$staleFrames end=$reachedEnd")
+        val reachedEnd = emptyFrames >= 2 || staleFrames >= 2 || frameCount >= 12
+        debug.appendLine("Frame $frameCount: list=${"%.2f".format(drawer.listTop)}..${"%.2f".format(drawer.listBottom)} rows=${rows.size} added=$added total=${collected.size} empty=$emptyFrames stale=$staleFrames end=$reachedEnd")
 
         val hud = HudSnapshot(
             currency = currency,

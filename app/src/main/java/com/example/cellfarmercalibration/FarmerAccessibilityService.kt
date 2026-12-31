@@ -1229,13 +1229,20 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun switchSubTabAndStart(gen: Int, target: ScanTarget) {
+    private fun switchSubTabAndStart(gen: Int, target: ScanTarget, attempt: Int = 0) {
         takeShopBitmap(gen) { bmp ->
             val overlayRect = getOverlayRect()
             shopScanner.inspectFrame(bmp, overlayRect) { info, _ ->
                 bmp.recycle()
                 shopScanBusy = false
                 if (!shopScanning || gen != shopScanGeneration) return@inspectFrame
+                val sawDrawer = info != null && (info.kind != null || info.tabPoints.isNotEmpty())
+                if (!sawDrawer && attempt < 3) {
+                    shopScanStatus = "Waiting for ${target.kind.name.lowercase()} drawer…"
+                    refreshStatus()
+                    handler.postDelayed({ switchSubTabAndStart(gen, target, attempt + 1) }, 450L)
+                    return@inspectFrame
+                }
                 if (info != null) shopScanHandleY = info.handleY
                 val dm = resources.displayMetrics
                 val fallbackPt = when (target.tabName) {
@@ -1251,12 +1258,13 @@ class FarmerAccessibilityService : AccessibilityService() {
                     if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
                     if (!ok) { cancelShopScan("tab tap cancelled"); return@dispatchSingleTap }
                     shopScanner.begin(target.currency, target.kind)
-                    // Remembered scroll position: scroll up to top before scanning downward.
-                    val topY = info?.listTop ?: 0.625f
-                    val botY = info?.listBottom ?: 0.905f
-                    scrollToTopBurst(gen, topY, botY, remaining = 2) {
-                        handler.postDelayed({ captureShopFrame(gen) }, 450L)
-                    }
+                    val topY = (info?.listTop ?: 0.625f).coerceAtLeast(0.62f)
+                    val botY = (info?.listBottom ?: 0.905f).coerceAtMost(0.90f)
+                    handler.postDelayed({
+                        scrollToTopBurst(gen, topY, botY, remaining = 2) {
+                            handler.postDelayed({ captureShopFrame(gen) }, 500L)
+                        }
+                    }, 450L)
                 }
             }
         }
@@ -1267,15 +1275,16 @@ class FarmerAccessibilityService : AccessibilityService() {
         if (remaining <= 0) { done(); return }
         val dm = resources.displayMetrics
         val x = dm.widthPixels * 0.45f
-        val startY = (listTop + 0.04f) * dm.heightPixels
-        val endY = (listBottom - 0.05f) * dm.heightPixels
+        // Start well below the drawer grab handle/tabs so pulling down NEVER closes the drawer.
+        val startY = (listTop + 0.06f).coerceIn(0.68f, 0.74f) * dm.heightPixels
+        val endY = (listBottom - 0.04f).coerceIn(0.84f, 0.88f) * dm.heightPixels
         val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val gesture = android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 260L))
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 240L))
             .build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
-                handler.postDelayed({ scrollToTopBurst(gen, listTop, listBottom, remaining - 1, done) }, 260L)
+                handler.postDelayed({ scrollToTopBurst(gen, listTop, listBottom, remaining - 1, done) }, 280L)
             }
             override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { done() }
         }, handler)
