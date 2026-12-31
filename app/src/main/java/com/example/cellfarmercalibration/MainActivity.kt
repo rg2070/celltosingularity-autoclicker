@@ -121,7 +121,7 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — v14-shop-advisor\n\nEnable accessibility once, then use START to show the overlay. Tap Sc on the overlay to scan the open shop anytime with zero app-switching."
+            text = "Cell Farmer — v15-shop-advisor\n\nEnable accessibility once, then use START to show the overlay. Tap Sc on the overlay to scan Life, Civilization, Evolution & Technology with zero app-switching."
             textSize = 16f
             setPadding(0, 12, 0, 12)
         })
@@ -144,7 +144,7 @@ class MainActivity : Activity() {
         layout.addView(advisorStatus, LinearLayout.LayoutParams(-1, -2))
 
         layout.addView(Button(this).apply {
-            text = "Calibrate Shop Buttons (3-dot overlay)"
+            text = "Calibrate Shop Buttons (2-dot: DNA & Flask)"
             setOnClickListener {
                 val service = FarmerAccessibilityService.instance
                 if (service != null) {
@@ -213,7 +213,8 @@ class MainActivity : Activity() {
                     } else {
                         list.take(20).forEachIndexed { idx, r ->
                             val status = if (r.item.buyableNow || r.saveSeconds?.signum() == 0) "[BUY NOW]" else "[Save ${AdvisorFormat.duration(r.saveSeconds)}]"
-                            sb.appendLine("#${idx + 1} ${r.item.name}  $status")
+                            val tag = if (r.item.kind == ShopItemKind.RESEARCH) "[RES]" else "[GEN]"
+                            sb.appendLine("#${idx + 1} $tag ${r.item.name}  $status")
                             sb.appendLine("   Cost: ${AdvisorFormat.number(r.item.cost)} | ΔRate: ${AdvisorFormat.number(r.effectiveDeltaRate)}/s")
                             sb.appendLine("   Save: ${AdvisorFormat.duration(r.saveSeconds)} | Payback: ${AdvisorFormat.duration(r.paybackSeconds)} | Total: ${AdvisorFormat.duration(r.totalSeconds)}")
                             sb.appendLine("   Note: ${r.note}")

@@ -34,14 +34,20 @@ class FarmerAccessibilityService : AccessibilityService() {
     private var overlayY = 110
 
     // Shop Advisor state
+    private data class ScanTarget(
+        val currency: AdvisorCurrency,
+        val kind: ShopItemKind,
+        val tabName: String
+    )
     private val shopScanner by lazy { ShopScanner() }
     private var shopScanning = false
     private var shopScanBusy = false
-    private var shopScanQueue: MutableList<AdvisorCurrency> = mutableListOf()
-    private var shopScanCurrent: AdvisorCurrency? = null
+    private var shopScanQueue: MutableList<ScanTarget> = mutableListOf()
+    private var shopScanCurrent: ScanTarget? = null
+    private var shopScanActiveDrawer: ShopItemKind? = null
+    private var shopScanHandleY = 0.535f
     private var shopScanAutoNav = false
     private var shopScanResumeFarm = false
-    private var shopScanPhase = 0 // 0=idle, 1=opening tab, 2=capturing/scrolling, 3=closing tab
     private var shopScanStatus = ""
     private var shopScanGeneration = 0
     private var nextAutoScanAt = 0L
@@ -1106,14 +1112,23 @@ class FarmerAccessibilityService : AccessibilityService() {
         shopScanning = true
         shopScanBusy = false
         shopScanAutoNav = calibrated
+        shopScanActiveDrawer = null
+        shopScanHandleY = 0.535f
         shopScanQueue = if (calibrated) {
-            mutableListOf(AdvisorCurrency.E, AdvisorCurrency.I)
+            // Scan Generators first so Research buffs cross-reference exact generator totals!
+            mutableListOf(
+                ScanTarget(AdvisorCurrency.E, ShopItemKind.GENERATOR, "LIFE"),
+                ScanTarget(AdvisorCurrency.I, ShopItemKind.GENERATOR, "CIVILIZATION"),
+                ScanTarget(AdvisorCurrency.E, ShopItemKind.RESEARCH, "EVOLUTION"),
+                ScanTarget(AdvisorCurrency.I, ShopItemKind.RESEARCH, "TECHNOLOGY")
+            )
         } else {
-            mutableListOf(if (mode == "I") AdvisorCurrency.I else AdvisorCurrency.E)
+            val cur = if (mode == "I") AdvisorCurrency.I else AdvisorCurrency.E
+            mutableListOf(ScanTarget(cur, ShopItemKind.GENERATOR, if (cur == AdvisorCurrency.I) "CIVILIZATION" else "LIFE"))
         }
         shopScanCurrent = null
-        shopScanPhase = 0
-        shopScanStatus = if (calibrated) "Starting E/I shop scan…" else "Scanning open shop…"
+        AdvisorStore.clearDebugLog(this)
+        shopScanStatus = if (calibrated) "Starting 4-tab shop scan…" else "Scanning open shop…"
         Diagnostics.log(this, "Shop scan start calibrated=$calibrated scheduled=$scheduled resumeFarm=$shopScanResumeFarm")
         refreshStatus()
         advanceShopScan(shopScanGeneration)
@@ -1126,7 +1141,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         shopScanGeneration++
         shopScanQueue.clear()
         shopScanCurrent = null
-        shopScanPhase = 0
+        shopScanActiveDrawer = null
         shopScanStatus = ""
         Diagnostics.log(this, "Shop scan ended: $reason")
         val resume = shopScanResumeFarm
@@ -1147,42 +1162,135 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
         val next = shopScanQueue.removeFirstOrNull()
         if (next == null) {
-            shopScanLastFinishedAt = System.currentTimeMillis()
-            nextAutoScanAt = shopScanLastFinishedAt + AdvisorPrefs.getAutoScanIntervalMinutes(this) * 60_000L
-            cancelShopScan("complete")
+            if (shopScanAutoNav && shopScanActiveDrawer != null) {
+                closeDrawerByDrag(gen) {
+                    shopScanLastFinishedAt = System.currentTimeMillis()
+                    nextAutoScanAt = shopScanLastFinishedAt + AdvisorPrefs.getAutoScanIntervalMinutes(this) * 60_000L
+                    cancelShopScan("complete")
+                }
+            } else {
+                shopScanLastFinishedAt = System.currentTimeMillis()
+                nextAutoScanAt = shopScanLastFinishedAt + AdvisorPrefs.getAutoScanIntervalMinutes(this) * 60_000L
+                cancelShopScan("complete")
+            }
             return
         }
         shopScanCurrent = next
-        shopScanner.begin(next)
-        if (shopScanAutoNav) {
-            shopScanPhase = 1
+        if (!shopScanAutoNav) {
+            // Zero-calibration mode: inspect which drawer/tab is open first, then scan it.
+            detectAndScanOpenTab(gen, next)
+            return
+        }
+        if (shopScanActiveDrawer == next.kind) {
+            // Same drawer is already open — just switch sub-tab (LIFE/CIV or EVO/TECH).
+            switchSubTabAndStart(gen, next)
+            return
+        }
+        val openDrawerNow = {
             val dm = resources.displayMetrics
-            val btnKey = if (next == AdvisorCurrency.E) AdvisorPrefs.BTN_E_SHOP else AdvisorPrefs.BTN_I_SHOP
+            val btnKey = if (next.kind == ShopItemKind.GENERATOR) AdvisorPrefs.BTN_GENERATOR else AdvisorPrefs.BTN_RESEARCH
             val pt = AdvisorPrefs.getPoint(this, btnKey, dm.widthPixels, dm.heightPixels)
             if (pt == null) {
                 cancelShopScan("missing calibration for $btnKey")
-                return
+            } else {
+                shopScanStatus = "Opening ${next.kind.name.lowercase()} drawer…"
+                refreshStatus()
+                dispatchSingleTap(pt.first * dm.widthPixels, pt.second * dm.heightPixels, 65L) { ok ->
+                    if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
+                    if (!ok) { cancelShopScan("open tap cancelled"); return@dispatchSingleTap }
+                    shopScanActiveDrawer = next.kind
+                    handler.postDelayed({ switchSubTabAndStart(gen, next) }, 850L)
+                }
             }
-            shopScanStatus = "Opening ${next.label} shop…"
-            refreshStatus()
-            dispatchSingleTap(pt.first * dm.widthPixels, pt.second * dm.heightPixels, 65L) { ok ->
-                if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
-                if (!ok) { cancelShopScan("open tap cancelled"); return@dispatchSingleTap }
-                shopScanPhase = 2
-                handler.postDelayed({ captureShopFrame(gen) }, 900L)
-            }
+        }
+        if (shopScanActiveDrawer != null) {
+            closeDrawerByDrag(gen) { handler.postDelayed({ openDrawerNow() }, 450L) }
         } else {
-            shopScanPhase = 2
-            shopScanStatus = "Scanning ${next.label}…"
-            refreshStatus()
-            handler.postDelayed({ captureShopFrame(gen) }, 350L)
+            openDrawerNow()
         }
     }
 
-    private fun captureShopFrame(gen: Int) {
+    private fun detectAndScanOpenTab(gen: Int, fallback: ScanTarget) {
+        takeShopBitmap(gen) { bmp ->
+            val overlayRect = getOverlayRect()
+            shopScanner.inspectFrame(bmp, overlayRect) { info, _ ->
+                bmp.recycle()
+                shopScanBusy = false
+                if (!shopScanning || gen != shopScanGeneration) return@inspectFrame
+                val detectedKind = info?.kind ?: fallback.kind
+                if (info != null) shopScanHandleY = info.handleY
+                val target = ScanTarget(fallback.currency, detectedKind, fallback.tabName)
+                shopScanCurrent = target
+                shopScanner.begin(target.currency, target.kind)
+                shopScanStatus = "Scanning ${target.currency.code}/${target.kind.name.take(3)}…"
+                refreshStatus()
+                handler.postDelayed({ captureShopFrame(gen) }, 250L)
+            }
+        }
+    }
+
+    private fun switchSubTabAndStart(gen: Int, target: ScanTarget) {
+        takeShopBitmap(gen) { bmp ->
+            val overlayRect = getOverlayRect()
+            shopScanner.inspectFrame(bmp, overlayRect) { info, _ ->
+                bmp.recycle()
+                shopScanBusy = false
+                if (!shopScanning || gen != shopScanGeneration) return@inspectFrame
+                if (info != null) shopScanHandleY = info.handleY
+                val dm = resources.displayMetrics
+                val fallbackPt = when (target.tabName) {
+                    "LIFE" -> 0.16f to 0.605f
+                    "CIVILIZATION" -> 0.45f to 0.605f
+                    "EVOLUTION" -> 0.25f to 0.605f
+                    else -> 0.75f to 0.605f
+                }
+                val pt = info?.tabPoints?.get(target.tabName) ?: fallbackPt
+                shopScanStatus = "Opening ${target.tabName}…"
+                refreshStatus()
+                dispatchSingleTap(pt.first * dm.widthPixels, pt.second * dm.heightPixels, 65L) { ok ->
+                    if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
+                    if (!ok) { cancelShopScan("tab tap cancelled"); return@dispatchSingleTap }
+                    shopScanner.begin(target.currency, target.kind)
+                    // Remembered scroll position: scroll up to top before scanning downward.
+                    val topY = info?.listTop ?: 0.625f
+                    val botY = info?.listBottom ?: 0.905f
+                    scrollToTopBurst(gen, topY, botY, remaining = 2) {
+                        handler.postDelayed({ captureShopFrame(gen) }, 450L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scrollToTopBurst(gen: Int, listTop: Float, listBottom: Float, remaining: Int, done: () -> Unit) {
+        if (!shopScanning || gen != shopScanGeneration) return
+        if (remaining <= 0) { done(); return }
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels * 0.45f
+        val startY = (listTop + 0.04f) * dm.heightPixels
+        val endY = (listBottom - 0.05f) * dm.heightPixels
+        val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
+        val gesture = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 260L))
+            .build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                handler.postDelayed({ scrollToTopBurst(gen, listTop, listBottom, remaining - 1, done) }, 260L)
+            }
+            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) { done() }
+        }, handler)
+        if (!accepted) done()
+    }
+
+    private fun getOverlayRect(): android.graphics.Rect? = panel?.let {
+        val pos = IntArray(2)
+        it.getLocationOnScreen(pos)
+        android.graphics.Rect(pos[0], pos[1], pos[0] + it.width, pos[1] + it.height)
+    }
+
+    private fun takeShopBitmap(gen: Int, onBitmap: (Bitmap) -> Unit) {
         if (!shopScanning || gen != shopScanGeneration || shopScanBusy) return
         if (!gameIsActive()) { cancelShopScan("game left foreground"); return }
-        val currency = shopScanCurrent ?: run { advanceShopScan(gen); return }
         if (android.os.Build.VERSION.SDK_INT < 30) {
             cancelShopScan("Android 11+ required for screenshots")
             return
@@ -1198,60 +1306,21 @@ class FarmerAccessibilityService : AccessibilityService() {
                         var bmp: Bitmap? = null
                         try {
                             val hwBmp = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
-                            try {
-                                bmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
-                            } finally {
-                                hwBmp?.recycle()
-                            }
-                        } finally {
-                            hw.close()
-                        }
+                            try { bmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false) } finally { hwBmp?.recycle() }
+                        } finally { hw.close() }
                         if (!shopScanning || gen != shopScanGeneration || bmp == null) {
                             bmp?.recycle()
                             shopScanBusy = false
                             return
                         }
-                        val overlayRect = panel?.let {
-                            val pos = IntArray(2)
-                            it.getLocationOnScreen(pos)
-                            android.graphics.Rect(pos[0], pos[1], pos[0] + it.width, pos[1] + it.height)
-                        }
-                        val frame = bmp
-                        shopScanner.processFrame(frame, overlayRect) { scan ->
-                            frame.recycle()
-                            shopScanBusy = false
-                            if (!shopScanning || gen != shopScanGeneration) return@processFrame
-                            if (scan == null) {
-                                handler.postDelayed({ captureShopFrame(gen) }, 500L)
-                                return@processFrame
-                            }
-                            shopScanStatus = "Scan ${currency.code}: f${scan.framesScanned} • ${scan.items.size} items"
-                            refreshStatus()
-                            if (scan.reachedEnd) {
-                                AdvisorStore.saveCurrencyScan(
-                                    this@FarmerAccessibilityService,
-                                    currency,
-                                    scan.hud,
-                                    scan.items,
-                                    scan.debugLog
-                                )
-                                Diagnostics.log(this@FarmerAccessibilityService, "ShopScan ${currency.code} done frames=${scan.framesScanned} items=${scan.items.size}")
-                                if (shopScanAutoNav) {
-                                    closeShopThenNext(gen)
-                                } else {
-                                    advanceShopScan(gen)
-                                }
-                            } else {
-                                performShopSwipe(gen, scan.swipeRegion, scan.nextSwipeFraction)
-                            }
-                        }
+                        onBitmap(bmp)
                     }
 
                     override fun onFailure(errorCode: Int) {
                         shopScanBusy = false
                         if (!shopScanning || gen != shopScanGeneration) return
                         if (errorCode == 3) {
-                            handler.postDelayed({ captureShopFrame(gen) }, 750L)
+                            handler.postDelayed({ takeShopBitmap(gen, onBitmap) }, 750L)
                         } else {
                             cancelShopScan("screenshot error=$errorCode")
                         }
@@ -1264,13 +1333,46 @@ class FarmerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun performShopSwipe(gen: Int, region: ShopScanner.RectFNorm, swipeFraction: Float) {
+    private fun captureShopFrame(gen: Int) {
+        val target = shopScanCurrent ?: run { advanceShopScan(gen); return }
+        takeShopBitmap(gen) { frame ->
+            shopScanner.processFrame(frame, getOverlayRect()) { scan ->
+                frame.recycle()
+                shopScanBusy = false
+                if (!shopScanning || gen != shopScanGeneration) return@processFrame
+                if (scan == null) {
+                    handler.postDelayed({ captureShopFrame(gen) }, 500L)
+                    return@processFrame
+                }
+                shopScanHandleY = scan.drawer.handleY
+                shopScanStatus = "${target.tabName}: f${scan.framesScanned} • ${scan.items.size} items"
+                refreshStatus()
+                if (scan.reachedEnd) {
+                    AdvisorStore.saveTabScan(
+                        this@FarmerAccessibilityService,
+                        target.currency,
+                        target.kind,
+                        scan.hud,
+                        scan.items,
+                        scan.debugLog
+                    )
+                    Diagnostics.log(this@FarmerAccessibilityService, "ShopScan ${target.tabName} done frames=${scan.framesScanned} items=${scan.items.size}")
+                    advanceShopScan(gen)
+                } else {
+                    performShopSwipe(gen, scan.drawer)
+                }
+            }
+        }
+    }
+
+    private fun performShopSwipe(gen: Int, drawer: ShopScanner.DrawerInfo) {
         if (!shopScanning || gen != shopScanGeneration) return
         val dm = resources.displayMetrics
-        val x = ((region.left + region.right) / 2f).coerceIn(0.25f, 0.75f) * dm.widthPixels
-        val startY = (region.bottom - 0.05f).coerceIn(0.55f, 0.82f) * dm.heightPixels
-        val dist = (swipeFraction * dm.heightPixels).coerceIn(dm.heightPixels * 0.16f, dm.heightPixels * 0.50f)
-        val endY = (startY - dist).coerceAtLeast(region.top.coerceIn(0.16f, 0.35f) * dm.heightPixels)
+        val x = dm.widthPixels * 0.45f
+        val startY = (drawer.listBottom - 0.04f).coerceIn(0.68f, 0.89f) * dm.heightPixels
+        val viewportH = (drawer.listBottom - drawer.listTop).coerceAtLeast(0.18f)
+        val dist = (viewportH * 0.72f).coerceIn(0.14f, 0.42f) * dm.heightPixels
+        val endY = (startY - dist).coerceAtLeast(drawer.listTop * dm.heightPixels)
         val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val gesture = android.accessibilityservice.GestureDescription.Builder()
             .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 380L))
@@ -1290,16 +1392,32 @@ class FarmerAccessibilityService : AccessibilityService() {
         if (!accepted) cancelShopScan("swipe rejected")
     }
 
-    private fun closeShopThenNext(gen: Int) {
+    private fun closeDrawerByDrag(gen: Int, onClosed: () -> Unit) {
         val dm = resources.displayMetrics
-        val pt = AdvisorPrefs.getPoint(this, AdvisorPrefs.BTN_CLOSE, dm.widthPixels, dm.heightPixels)
-        if (pt == null) { advanceShopScan(gen); return }
-        shopScanPhase = 3
-        shopScanStatus = "Closing shop…"
+        val x = dm.widthPixels * 0.50f
+        val startY = shopScanHandleY.coerceIn(0.08f, 0.62f) * dm.heightPixels
+        val endY = dm.heightPixels * 0.965f
+        shopScanStatus = "Closing drawer…"
         refreshStatus()
-        dispatchSingleTap(pt.first * dm.widthPixels, pt.second * dm.heightPixels, 65L) { _ ->
-            if (!shopScanning || gen != shopScanGeneration) return@dispatchSingleTap
-            handler.postDelayed({ advanceShopScan(gen) }, 750L)
+        val path = android.graphics.Path().apply { moveTo(x, startY); lineTo(x, endY) }
+        val gesture = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 420L))
+            .build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                shopScanActiveDrawer = null
+                if (shopScanning && gen == shopScanGeneration) {
+                    handler.postDelayed({ onClosed() }, 600L)
+                }
+            }
+            override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                shopScanActiveDrawer = null
+                if (shopScanning && gen == shopScanGeneration) onClosed()
+            }
+        }, handler)
+        if (!accepted) {
+            shopScanActiveDrawer = null
+            onClosed()
         }
     }
 
@@ -1323,9 +1441,8 @@ class FarmerAccessibilityService : AccessibilityService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val dm = resources.displayMetrics
         val steps = listOf(
-            AdvisorPrefs.BTN_E_SHOP to "Entropy Shop button",
-            AdvisorPrefs.BTN_I_SHOP to "Ideas Shop button",
-            AdvisorPrefs.BTN_CLOSE to "Close / Back button"
+            AdvisorPrefs.BTN_GENERATOR to "Generator icon (bottom DNA)",
+            AdvisorPrefs.BTN_RESEARCH to "Research icon (bottom Flask)"
         )
 
         val dotSize = dp(44)
@@ -1365,7 +1482,7 @@ class FarmerAccessibilityService : AccessibilityService() {
         val label = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 13f
-            text = "1/3 Drag ⊕ to ${steps[0].second}"
+            text = "1/${steps.size} Drag ⊕ to ${steps[0].second}"
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

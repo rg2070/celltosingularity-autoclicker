@@ -20,11 +20,17 @@ data class HudSnapshot(
     val timestampMs: Long
 )
 
+enum class ShopItemKind { GENERATOR, RESEARCH }
+
 data class ShopItem(
     val currency: AdvisorCurrency,
+    val kind: ShopItemKind = ShopItemKind.GENERATOR,
     val name: String,
     val cost: BigDecimal?,
     val deltaRate: BigDecimal?,
+    val currentTotalRate: BigDecimal? = null,
+    val buyQty: Int? = null,
+    val targetGeneratorName: String? = null,
     val buffMultiplier: BigDecimal?,
     val buffBonusPct: BigDecimal?,
     val ownedCount: Int?,
@@ -32,7 +38,7 @@ data class ShopItem(
     val buyableNow: Boolean
 ) {
     val key: String
-        get() = name.lowercase().replace(Regex("[^a-z0-9]+"), "").ifEmpty {
+        get() = "${kind.name.first()}_" + name.lowercase().replace(Regex("[^a-z0-9]+"), "").ifEmpty {
             rawText.lowercase().replace(Regex("[^a-z0-9]+"), "").take(24)
         }
 }
@@ -131,9 +137,10 @@ object PurchaseRanker {
         val balance = hud?.balance
         val totalRate = hud?.ratePerSec
         val byKey = items.associateBy { it.key }
+        val generators = items.filter { it.kind == ShopItemKind.GENERATOR }
 
         val ranked = items.map { item ->
-            val effectiveDelta = inferDeltaRate(item, totalRate, byKey)
+            val effectiveDelta = inferDeltaRate(item, totalRate, generators, byKey)
             val cost = item.cost
             val saveSeconds = when {
                 cost == null -> null
@@ -152,9 +159,13 @@ object PurchaseRanker {
                 else -> null
             }
             val note = when {
+                item.kind == ShopItemKind.RESEARCH && effectiveDelta != null ->
+                    "Research ${item.targetGeneratorName ?: "buff"} x${item.buffMultiplier?.stripTrailingZeros()?.toPlainString() ?: "?"} (est.)"
+                item.kind == ShopItemKind.GENERATOR && item.buyQty != null && totalSeconds != null ->
+                    "${item.buyQty}x buy • ${if (saveSeconds?.signum() == 0) "Buy now" else "Save + payback"}"
                 totalSeconds != null && saveSeconds?.signum() == 0 -> "Best immediate ROI"
                 totalSeconds != null -> "Includes save + payback"
-                item.buffMultiplier != null -> "x${item.buffMultiplier.stripTrailingZeros().toPlainString()} buff (target rate unknown)"
+                item.buffMultiplier != null -> "x${item.buffMultiplier.stripTrailingZeros().toPlainString()} buff (target ${item.targetGeneratorName ?: "?"} not in scan)"
                 item.buffBonusPct != null -> "+${item.buffBonusPct.stripTrailingZeros().toPlainString()}% buff (target rate unknown)"
                 item.cost == null -> "Cost unreadable"
                 else -> "Rate unreadable"
@@ -180,6 +191,7 @@ object PurchaseRanker {
     private fun inferDeltaRate(
         item: ShopItem,
         totalRate: BigDecimal?,
+        generators: List<ShopItem>,
         itemsByKey: Map<String, ShopItem>
     ): BigDecimal? {
         if (item.deltaRate != null && item.deltaRate.signum() > 0) return item.deltaRate
@@ -193,16 +205,22 @@ object PurchaseRanker {
         if (isGlobal && totalRate != null && totalRate.signum() > 0) {
             return totalRate.multiply(mult.subtract(BigDecimal.ONE, mc), mc)
         }
-        // Only apply a multiplier to a specific target item if its name matches another parsed row.
-        val target = itemsByKey.values.firstOrNull { candidate ->
+        val targetHint = item.targetGeneratorName?.lowercase()?.trim()
+        val target = generators.firstOrNull { g ->
+            val gName = g.name.lowercase()
+            (targetHint != null && targetHint.length >= 3 && (gName.contains(targetHint) || targetHint.contains(gName))) ||
+                (gName.length >= 4 && lower.contains(gName))
+        } ?: itemsByKey.values.firstOrNull { candidate ->
             candidate.key != item.key &&
-                candidate.deltaRate != null &&
+                (candidate.currentTotalRate != null || candidate.deltaRate != null) &&
                 candidate.name.length >= 4 &&
                 lower.contains(candidate.name.lowercase())
         }
-        if (target?.deltaRate != null) {
-            val count = BigDecimal.valueOf((target.ownedCount ?: 1).coerceAtLeast(1).toLong())
-            return target.deltaRate.multiply(count, mc).multiply(mult.subtract(BigDecimal.ONE, mc), mc)
+        val baseTotal = target?.currentTotalRate ?: target?.deltaRate
+        if (baseTotal != null && baseTotal.signum() > 0) {
+            // Research cards read "<Generator> xN more efficient" — estimate Δrate conservatively
+            // using the generator's current total production on the left side of its card.
+            return baseTotal.multiply(mult.subtract(BigDecimal.ONE, mc), mc)
         }
         return null
     }
@@ -241,9 +259,8 @@ object AdvisorPrefs {
     private const val PREF = "cell_farmer_advisor"
     private const val KEY_AUTO_ENABLED = "auto_scan_enabled"
     private const val KEY_AUTO_INTERVAL_MIN = "auto_scan_interval_min"
-    const val BTN_E_SHOP = "e_shop"
-    const val BTN_I_SHOP = "i_shop"
-    const val BTN_CLOSE = "close_shop"
+    const val BTN_RESEARCH = "research_drawer"
+    const val BTN_GENERATOR = "generator_drawer"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -275,13 +292,12 @@ object AdvisorPrefs {
     }
 
     fun hasCalibration(context: Context, width: Int, height: Int): Boolean =
-        getPoint(context, BTN_E_SHOP, width, height) != null &&
-            getPoint(context, BTN_I_SHOP, width, height) != null &&
-            getPoint(context, BTN_CLOSE, width, height) != null
+        getPoint(context, BTN_RESEARCH, width, height) != null &&
+            getPoint(context, BTN_GENERATOR, width, height) != null
 
     fun clearCalibration(context: Context, width: Int, height: Int) {
         val editor = prefs(context).edit()
-        for (btn in listOf(BTN_E_SHOP, BTN_I_SHOP, BTN_CLOSE)) {
+        for (btn in listOf(BTN_RESEARCH, BTN_GENERATOR)) {
             editor.remove("${resKey(btn, width, height)}_x").remove("${resKey(btn, width, height)}_y")
         }
         editor.apply()
@@ -306,9 +322,10 @@ object AdvisorStore {
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 
     @Synchronized
-    fun saveCurrencyScan(
+    fun saveTabScan(
         context: Context,
         currency: AdvisorCurrency,
+        kind: ShopItemKind,
         hud: HudSnapshot?,
         items: List<ShopItem>,
         debugLog: String
@@ -324,12 +341,19 @@ object AdvisorStore {
                 put("timestampMs", hud.timestampMs)
             })
         }
+        // Merge new items for this kind while keeping previously scanned items of the OTHER kind.
+        val merged = parseItems(existing.optJSONArray("items_$cKey"), currency)
+            .filter { it.kind != kind } + items
         val arr = JSONArray()
-        for (item in items) {
+        for (item in merged) {
             arr.put(JSONObject().apply {
+                put("kind", item.kind.name)
                 put("name", item.name)
                 put("cost", item.cost?.toPlainString() ?: JSONObject.NULL)
                 put("deltaRate", item.deltaRate?.toPlainString() ?: JSONObject.NULL)
+                put("currentTotalRate", item.currentTotalRate?.toPlainString() ?: JSONObject.NULL)
+                put("buyQty", item.buyQty ?: JSONObject.NULL)
+                put("targetGeneratorName", item.targetGeneratorName ?: JSONObject.NULL)
                 put("buffMultiplier", item.buffMultiplier?.toPlainString() ?: JSONObject.NULL)
                 put("buffBonusPct", item.buffBonusPct?.toPlainString() ?: JSONObject.NULL)
                 put("ownedCount", item.ownedCount ?: JSONObject.NULL)
@@ -338,11 +362,19 @@ object AdvisorStore {
             })
         }
         existing.put("items_$cKey", arr)
-        existing.put("debugLog", debugLog.takeLast(12000))
+        val prevLog = existing.optString("debugLog", "")
+        existing.put("debugLog", (prevLog + "\n" + debugLog).takeLast(14000))
         try {
             file(context).writeText(existing.toString())
         } catch (_: Exception) {}
         cachedOverlaySummary = null
+    }
+
+    @Synchronized
+    fun clearDebugLog(context: Context) {
+        val existing = loadRaw(context)
+        existing.put("debugLog", "")
+        try { file(context).writeText(existing.toString()) } catch (_: Exception) {}
     }
 
     @Synchronized
@@ -405,12 +437,17 @@ object AdvisorStore {
         val out = mutableListOf<ShopItem>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            val kind = try { ShopItemKind.valueOf(o.optString("kind", "GENERATOR")) } catch (_: Exception) { ShopItemKind.GENERATOR }
             out.add(
                 ShopItem(
                     currency = currency,
+                    kind = kind,
                     name = o.optString("name", "Item"),
                     cost = o.optString("cost", "").takeIf { it.isNotEmpty() && it != "null" }?.toBigDecimalOrNull(),
                     deltaRate = o.optString("deltaRate", "").takeIf { it.isNotEmpty() && it != "null" }?.toBigDecimalOrNull(),
+                    currentTotalRate = o.optString("currentTotalRate", "").takeIf { it.isNotEmpty() && it != "null" }?.toBigDecimalOrNull(),
+                    buyQty = if (o.isNull("buyQty")) null else o.optInt("buyQty"),
+                    targetGeneratorName = o.optString("targetGeneratorName", "").takeIf { it.isNotEmpty() && it != "null" },
                     buffMultiplier = o.optString("buffMultiplier", "").takeIf { it.isNotEmpty() && it != "null" }?.toBigDecimalOrNull(),
                     buffBonusPct = o.optString("buffBonusPct", "").takeIf { it.isNotEmpty() && it != "null" }?.toBigDecimalOrNull(),
                     ownedCount = if (o.isNull("ownedCount")) null else o.optInt("ownedCount"),
