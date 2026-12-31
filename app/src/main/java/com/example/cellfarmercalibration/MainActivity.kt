@@ -121,9 +121,141 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(TextView(this).apply {
-            text = "Cell Farmer — Resource Calibration v13-planetary-garden\n\nEnable accessibility once, then use START to restore the paused overlay. Open Cells and select FARM TEST for multitouch and reward calibration."
-            textSize = 17f
+            text = "Cell Farmer — v14-shop-advisor\n\nEnable accessibility once, then use START to show the overlay. Tap Sc on the overlay to scan the open shop anytime with zero app-switching."
+            textSize = 16f
+            setPadding(0, 12, 0, 12)
         })
+
+        // ---- Shop Advisor Section ----
+        val dm = resources.displayMetrics
+        val advisorStatus = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, 8, 0, 4)
+        }
+        fun refreshAdvisorStatus() {
+            val cal = AdvisorPrefs.hasCalibration(this, dm.widthPixels, dm.heightPixels)
+            val snap = AdvisorStore.load(this)
+            val age = if (snap.updatedAtMs > 0L) {
+                AdvisorFormat.duration(((System.currentTimeMillis() - snap.updatedAtMs) / 1000L).toBigDecimal()) + " ago"
+            } else "never"
+            advisorStatus.text = "Shop Advisor • Buttons: ${if (cal) "calibrated" else "not calibrated"} • Last scan: $age\n${AdvisorStore.overlaySummary(this)}"
+        }
+        refreshAdvisorStatus()
+        layout.addView(advisorStatus, LinearLayout.LayoutParams(-1, -2))
+
+        layout.addView(Button(this).apply {
+            text = "Calibrate Shop Buttons (3-dot overlay)"
+            setOnClickListener {
+                val service = FarmerAccessibilityService.instance
+                if (service != null) {
+                    service.showOverlay()
+                    service.startButtonCalibration()
+                    moveTaskToBack(true)
+                } else {
+                    android.widget.Toast.makeText(this@MainActivity, "Enable Cell Farmer accessibility service first", android.widget.Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        layout.addView(Button(this).apply {
+            text = "Clear Shop Button Calibration"
+            setOnClickListener {
+                AdvisorPrefs.clearCalibration(this@MainActivity, dm.widthPixels, dm.heightPixels)
+                refreshAdvisorStatus()
+                android.widget.Toast.makeText(this@MainActivity, "Calibration cleared", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        val autoSwitch = android.widget.Switch(this).apply {
+            text = "Auto-Scan Shop while farming"
+            isChecked = AdvisorPrefs.isAutoScanEnabled(this@MainActivity)
+            setPadding(8, 12, 8, 8)
+            setOnCheckedChangeListener { _, checked ->
+                AdvisorPrefs.setAutoScanEnabled(this@MainActivity, checked)
+                refreshAdvisorStatus()
+            }
+        }
+        layout.addView(autoSwitch, LinearLayout.LayoutParams(-1, -2))
+
+        val intervals = listOf(10, 20, 30, 60)
+        val intervalRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val intervalLabel = TextView(this).apply {
+            text = "Interval: ${AdvisorPrefs.getAutoScanIntervalMinutes(this@MainActivity)}m  "
+            textSize = 14f
+        }
+        intervalRow.addView(intervalLabel)
+        for (min in intervals) {
+            intervalRow.addView(Button(this).apply {
+                text = "${min}m"
+                setOnClickListener {
+                    AdvisorPrefs.setAutoScanIntervalMinutes(this@MainActivity, min)
+                    intervalLabel.text = "Interval: ${min}m  "
+                }
+            })
+        }
+        layout.addView(intervalRow, LinearLayout.LayoutParams(-1, -2))
+
+        layout.addView(Button(this).apply {
+            text = "View Next Purchases (E / I)"
+            setOnClickListener {
+                refreshAdvisorStatus()
+                val snap = AdvisorStore.load(this@MainActivity)
+                val sb = StringBuilder()
+                fun appendSection(title: String, hud: HudSnapshot?, list: List<RankedPurchase>) {
+                    sb.appendLine("=== $title ===")
+                    sb.appendLine("Balance: ${AdvisorFormat.number(hud?.balance)}  |  Rate: ${AdvisorFormat.number(hud?.ratePerSec)}/s")
+                    if (list.isEmpty()) {
+                        sb.appendLine("  (No items scanned yet)")
+                    } else {
+                        list.take(20).forEachIndexed { idx, r ->
+                            val status = if (r.item.buyableNow || r.saveSeconds?.signum() == 0) "[BUY NOW]" else "[Save ${AdvisorFormat.duration(r.saveSeconds)}]"
+                            sb.appendLine("#${idx + 1} ${r.item.name}  $status")
+                            sb.appendLine("   Cost: ${AdvisorFormat.number(r.item.cost)} | ΔRate: ${AdvisorFormat.number(r.effectiveDeltaRate)}/s")
+                            sb.appendLine("   Save: ${AdvisorFormat.duration(r.saveSeconds)} | Payback: ${AdvisorFormat.duration(r.paybackSeconds)} | Total: ${AdvisorFormat.duration(r.totalSeconds)}")
+                            sb.appendLine("   Note: ${r.note}")
+                        }
+                    }
+                    sb.appendLine()
+                }
+                appendSection("Entropy (E)", snap.hudE, snap.rankedE)
+                appendSection("Ideas (I)", snap.hudI, snap.rankedI)
+                val view = TextView(this@MainActivity).apply {
+                    text = sb.toString()
+                    textSize = 13f
+                    setTextIsSelectable(true)
+                    setPadding(24, 16, 24, 16)
+                }
+                val scroll = android.widget.ScrollView(this@MainActivity).apply { addView(view) }
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Next Purchases")
+                    .setView(scroll)
+                    .setPositiveButton("Close", null)
+                    .show()
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        layout.addView(Button(this).apply {
+            text = "View Shop OCR Debug"
+            setOnClickListener {
+                val snap = AdvisorStore.load(this@MainActivity)
+                val view = TextView(this@MainActivity).apply {
+                    text = snap.debugLog.ifEmpty { "No shop scan recorded yet." }
+                    textSize = 12f
+                    setTextIsSelectable(true)
+                    setPadding(24, 16, 24, 16)
+                }
+                val scroll = android.widget.ScrollView(this@MainActivity).apply { addView(view) }
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Shop OCR Debug")
+                    .setView(scroll)
+                    .setPositiveButton("Close", null)
+                    .show()
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
         layout.addView(Button(this).apply {
             text = "Grant overlay permission"
             setOnClickListener {
